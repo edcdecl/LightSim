@@ -1,4 +1,1 @@
-/.idea/
-/cmake-build-*/
-compile_commands.json
-/.cache
+/target/
