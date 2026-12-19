@@ -28,9 +28,9 @@ pub struct Args {
     #[arg(long, default_value = "800")]
     pub size: NonZeroU32,
 
-    /// Number of frames to write
-    #[arg(long, default_value = "1500")]
-    pub frames: NonZeroU64,
+    /// Number of frames to write [default: keep going until stopped]
+    #[arg(long)]
+    pub frames: Option<NonZeroU64>,
 
     /// Simulation steps per frame. Frame N shows the light after (N + 1) * BATCH steps
     #[arg(long, default_value = "16")]
@@ -219,6 +219,7 @@ mod tests {
 
         for arguments in [
             ["--size", "0"],
+            ["--frames", "0"],
             ["--exposure", "nan"],
             ["--light-period", "inf"],
             ["--glass-tint", "256"],
