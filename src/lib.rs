@@ -1,14 +1,13 @@
 #![warn(clippy::pedantic)]
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 
-use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
+use spin::{Barrier, Mutex, RwLock};
 
 /// Grid width in pixels for each unit of scale.
 const PIXELS_PER_SCALE: usize = 100;
-
-/// Rows given to a thread at a time.
-const ROWS_PER_BAND: usize = 16;
 
 /// The light source is driven for this many steps, then switched off.
 const LIGHT_STEPS: u32 = 300;
@@ -34,23 +33,17 @@ fn move_waves(height: &mut [f32], accumulated_light: &mut [f32], velocity: &[f32
     }
 }
 
-/// Pulls each pixel toward the average of its neighbors. `start` is where the band begins in `padded_height`.
-fn accelerate_waves(
-    velocity: &mut [f32],
-    mass: &[f32],
-    padded_height: &[f32],
-    start: usize,
-    width: usize,
-) {
+/// Pulls each pixel toward the average of its neighbors.
+fn accelerate_waves(velocity: &mut [f32], mass: &[f32], padded_height: &[f32], width: usize) {
     let len = velocity.len();
 
     // equal lengths let the compiler drop the bounds checks and vectorize the loop
     let mass = &mass[..len];
-    let height = &padded_height[start..][..len];
-    let left = &padded_height[start - 1..][..len];
-    let right = &padded_height[start + 1..][..len];
-    let upper = &padded_height[start - width..][..len];
-    let lower = &padded_height[start + width..][..len];
+    let height = &padded_height[width..][..len];
+    let left = &padded_height[width - 1..][..len];
+    let right = &padded_height[width + 1..][..len];
+    let upper = &padded_height[..][..len];
+    let lower = &padded_height[2 * width..][..len];
 
     for i in 0..len {
         let average = (left[i] + right[i] + upper[i] + lower[i]) / 4.0;
@@ -71,21 +64,22 @@ fn color_value(accumulated_light: f32, is_glass: bool) -> u8 {
     value.round() as u8
 }
 
-/// Represents a color channel (red, green, blue).
+/// Represents a color channel (red, green, blue) of one band.
 struct Channel {
-    /// Has an extra row of zeros before and after the grid so every pixel has four neighbors.
-    padded_height: Vec<f32>,
-    velocity: Vec<f32>,
-    accumulated_light: Vec<f32>,
-    mass: Vec<f32>,
+    /// Has an extra row before and after the band so every pixel has four neighbors. These hold copies of the
+    /// neighboring bands' rows, or zeros at the top and bottom of the grid.
+    padded_height: Box<[f32]>,
+    velocity: Box<[f32]>,
+    accumulated_light: Box<[f32]>,
+    mass: Box<[f32]>,
 }
 impl Channel {
     fn new(width: usize, glass: &[bool], color_shift: f32) -> Self {
         let pixel_count = glass.len();
         Self {
-            padded_height: vec![0.0; pixel_count + 2 * width],
-            velocity: vec![0.0; pixel_count],
-            accumulated_light: vec![0.0; pixel_count],
+            padded_height: vec![0.0; pixel_count + 2 * width].into(),
+            velocity: vec![0.0; pixel_count].into(),
+            accumulated_light: vec![0.0; pixel_count].into(),
             mass: glass
                 .iter()
                 .map(|&is_glass| if is_glass { GLASS_MASS } else { CLEAR_MASS } + color_shift)
@@ -93,49 +87,87 @@ impl Channel {
         }
     }
 
-    fn step(&mut self, width: usize) {
-        let band_len = width * ROWS_PER_BAND;
+    fn move_waves(&mut self, width: usize) {
+        let len = self.velocity.len();
 
-        let pixel_count = self.velocity.len();
+        move_waves(
+            &mut self.padded_height[width..width + len],
+            &mut self.accumulated_light,
+            &self.velocity,
+        );
+    }
 
-        self.padded_height[width..width + pixel_count]
-            .par_chunks_mut(band_len)
-            .zip(self.accumulated_light.par_chunks_mut(band_len))
-            .zip(self.velocity.par_chunks(band_len))
-            .for_each(|((height, accumulated_light), velocity)| {
-                move_waves(height, accumulated_light, velocity);
-            });
+    fn accelerate_waves(&mut self, width: usize) {
+        accelerate_waves(&mut self.velocity, &self.mass, &self.padded_height, width);
+    }
+}
 
-        let padded_height = &self.padded_height;
+/// A horizontal slice of the grid.
+struct Band {
+    glass: Box<[bool]>,
 
-        self.velocity
-            .par_chunks_mut(band_len)
-            .zip(self.mass.par_chunks(band_len))
-            .enumerate()
-            .for_each(|(band, (velocity, mass))| {
-                let start = width + band * band_len;
-                accelerate_waves(velocity, mass, padded_height, start, width);
-            });
+    channels: [Channel; 3],
+
+    /// Where the light source is in `padded_height`, if it's in this band.
+    light: Option<Range<usize>>,
+}
+
+/// Copies of a band's first and last rows for its neighbors to read.
+struct Edges {
+    first_rows: [Box<[f32]>; 3],
+    last_rows: [Box<[f32]>; 3],
+}
+impl Edges {
+    fn new(width: usize) -> Self {
+        let rows = || [(); 3].map(|()| vec![0.0; width].into());
+
+        Self {
+            first_rows: rows(),
+            last_rows: rows(),
+        }
     }
 }
 
 pub struct Simulation {
     width: usize,
 
-    /// First pixel and length of the light source, which lies along a single row.
-    light_start: usize,
-    light_len: usize,
+    /// Pixels in each band, except that the last one can be shorter.
+    band_len: usize,
 
-    glass: Vec<bool>,
+    /// One per thread.
+    bands: Box<[Mutex<Band>]>,
 
-    channels: [Channel; 3],
+    /// Two sets for each band, used on alternating steps: while one is being written for the next step,
+    /// neighbors may still be reading the other.
+    edges: Box<[[RwLock<Edges>; 2]]>,
+
+    pool: ThreadPool,
 
     steps: u32,
 }
 impl Simulation {
-    /// Creates a simulation on a square grid, 100 pixels wide for each unit of `scale`.
+    /// Creates a simulation on a square grid, 100 pixels wide for each unit of `scale`. Uses one thread for each
+    /// physical core.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the threads can't be started.
     #[must_use]
     pub fn new(scale: NonZeroUsize) -> Self {
+        let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
+
+        Self::with_threads(scale, threads)
+    }
+
+    /// Like [`Simulation::new`], but with at most this many threads. The result is the same for any number.
+    ///
+    /// Threads wait for each other by spinning, so using more than there are CPUs is very slow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the threads can't be started.
+    #[must_use]
+    pub fn with_threads(scale: NonZeroUsize, threads: NonZeroUsize) -> Self {
         let width = scale.get() * PIXELS_PER_SCALE;
         let radius = width / 4;
 
@@ -150,14 +182,51 @@ impl Simulation {
             })
             .collect();
 
+        // the light source lies along a single row
+        let light_start = width / 5 * width + width / 5;
+
+        // a sixth of the width, rounded to nearest, plus one
+        let light_len = (width + 3) / 6 + 1;
+
+        let band_len = width.div_ceil(threads.get()) * width;
+
+        let bands: Box<[_]> = glass
+            .chunks(band_len)
+            .enumerate()
+            .map(|(index, glass)| {
+                let band_start = index * band_len;
+
+                let light = (band_start..band_start + glass.len())
+                    .contains(&light_start)
+                    .then(|| {
+                        let start = width + light_start - band_start;
+                        start..start + light_len
+                    });
+
+                Mutex::new(Band {
+                    glass: glass.into(),
+                    channels: COLOR_SHIFTS.map(|shift| Channel::new(width, glass, shift)),
+                    light,
+                })
+            })
+            .collect();
+
+        let edges = bands
+            .iter()
+            .map(|_| [(); 2].map(|()| RwLock::new(Edges::new(width))))
+            .collect();
+
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(bands.len())
+            .build()
+            .expect("failed to start simulation threads");
+
         Self {
             width,
-            light_start: width / 5 * width + width / 5,
-
-            // a sixth of the width, rounded to nearest, plus one
-            light_len: (width + 3) / 6 + 1,
-            channels: COLOR_SHIFTS.map(|shift| Channel::new(width, &glass, shift)),
-            glass,
+            band_len,
+            bands,
+            edges,
+            pool,
             steps: 0,
         }
     }
@@ -174,26 +243,77 @@ impl Simulation {
         self.steps
     }
 
-    /// Advances the simulation by one step.
-    pub fn step(&mut self) {
+    /// Advances the simulation. One call with many steps is faster than many calls, because threads are only
+    /// woken once per call.
+    pub fn advance(&mut self, steps: u32) {
+        let barrier = Barrier::new(self.bands.len());
+
+        self.pool
+            .broadcast(|context| self.advance_band(context.index(), steps, &barrier));
+
+        self.steps += steps;
+    }
+
+    /// Advances one band, in lockstep with the threads advancing the others.
+    fn advance_band(&self, index: usize, steps: u32, barrier: &Barrier) {
         let width = self.width;
 
-        if self.steps < LIGHT_STEPS {
-            #[allow(clippy::cast_possible_truncation)]
-            let light_height = (f64::from(self.steps) * LIGHT_RADIANS_PER_STEP).sin() as f32 * LIGHT_AMPLITUDE;
+        let mut band = self.bands[index].lock();
+        let Band {
+            channels, light, ..
+        } = &mut *band;
 
-            let start = width + self.light_start;
+        for step in self.steps..self.steps + steps {
+            let edge_set = usize::from(step % 2 == 1);
 
-            for channel in &mut self.channels {
-                channel.padded_height[start..start + self.light_len].fill(light_height);
+            if let Some(light) = light
+                && step < LIGHT_STEPS
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                let light_height = (f64::from(step) * LIGHT_RADIANS_PER_STEP).sin() as f32 * LIGHT_AMPLITUDE;
+
+                for channel in &mut *channels {
+                    channel.padded_height[light.clone()].fill(light_height);
+                }
+            }
+
+            {
+                let mut edges = self.edges[index][edge_set].write();
+
+                for (color, channel) in channels.iter_mut().enumerate() {
+                    channel.move_waves(width);
+
+                    let height = &channel.padded_height;
+                    let last_row = height.len() - 2 * width;
+                    edges.first_rows[color].copy_from_slice(&height[width..2 * width]);
+                    edges.last_rows[color].copy_from_slice(&height[last_row..last_row + width]);
+                }
+            }
+
+            // every band's edges have to be written before any are read
+            barrier.wait();
+
+            if index > 0 {
+                let above = self.edges[index - 1][edge_set].read();
+
+                for (channel, row) in channels.iter_mut().zip(&above.last_rows) {
+                    channel.padded_height[..width].copy_from_slice(row);
+                }
+            }
+
+            if let Some(below) = self.edges.get(index + 1) {
+                let below = below[edge_set].read();
+
+                for (channel, row) in channels.iter_mut().zip(&below.first_rows) {
+                    let start = channel.padded_height.len() - width;
+                    channel.padded_height[start..].copy_from_slice(row);
+                }
+            }
+
+            for channel in &mut *channels {
+                channel.accelerate_waves(width);
             }
         }
-
-        self.channels
-            .par_iter_mut()
-            .for_each(|channel| channel.step(width));
-
-        self.steps += 1;
     }
 
     /// Draws the light accumulated so far as `0x00RRGGBB` pixels, row by row from the top.
@@ -202,23 +322,21 @@ impl Simulation {
     ///
     /// Panics if `pixels` doesn't hold exactly `width * width` pixels.
     pub fn render(&self, pixels: &mut [u32]) {
-        assert_eq!(pixels.len(), self.glass.len(), "wrong number of pixels");
-        let [red, green, blue] = self
-            .channels
-            .each_ref()
-            .map(|channel| &channel.accumulated_light);
+        assert_eq!(pixels.len(), self.width * self.width, "wrong number of pixels");
 
-        pixels
-            .par_iter_mut()
-            .zip(&self.glass)
-            .zip(red)
-            .zip(green)
-            .zip(blue)
-            .with_min_len(self.width * ROWS_PER_BAND)
-            .for_each(|((((pixel, &is_glass), &red), &green), &blue)| {
-                let [red, green, blue] =
-                    [red, green, blue].map(|light| color_value(light, is_glass));
-                *pixel = u32::from_be_bytes([0, red, green, blue]);
-            });
+        self.pool.install(|| {
+            pixels
+                .par_chunks_mut(self.band_len)
+                .zip(self.bands.par_iter())
+                .for_each(|(pixels, band)| {
+                    let band = band.lock();
+                    let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
+
+                    for (i, (pixel, &is_glass)) in pixels.iter_mut().zip(&band.glass).enumerate() {
+                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass));
+                        *pixel = u32::from_be_bytes([0, red, green, blue]);
+                    }
+                });
+        });
     }
 }
