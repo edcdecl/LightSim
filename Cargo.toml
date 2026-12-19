@@ -9,11 +9,13 @@ clap = { version = "4", features = ["derive"] }
 crossbeam = "0.8"
 ctrlc = "3"
 num_cpus = "1"
+parking_lot = "0.13"
 png = "0.18"
 rayon = "1"
 spin = "0.12"
 tempfile = "3"
 thiserror = "2"
+triomphe = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 criterion = "0.8"
