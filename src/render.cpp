@@ -1,143 +1,68 @@
 #include "render.hpp"
+
+#include <cstddef>
+
 #include <filesystem>
 #include <fstream>
 #include <format>
-
-using namespace DirectX;
+#include <numbers>
 
 #if 0
-template<typename T, T Renderer::vec_ent_t::* r>
-void dump(const std::vector<Renderer::vec_ent_t>& v, const std::string& file) {
+void dump(const std::vector<vec4>& values, const std::string& file_name) {
     {
-        std::ofstream f(std::format("../{}", file), std::ios::trunc);
-        for (size_t i = 0; i < v.size(); ++i)
-            f << std::format("{} {},{},{}\n", i, XMVectorGetX(v[i].*r), XMVectorGetY(v[i].*r), XMVectorGetZ(v[i].*r));
-        f.close();
-    }
-    __debugbreak();
-}
-template<typename T, T Renderer::vec_ent_t::rmtmp_t::* r>
-void dump(const std::vector<Renderer::vec_ent_t>& v, const std::string& file) {
-    {
-        std::ofstream f(std::format("../{}", file), std::ios::trunc);
-        for (size_t i = 0; i < v.size(); ++i)
-            f << std::format("{} {},{},{}\n", i,
-                             XMVectorGetX(v[i].rmtmp.*r),
-                             XMVectorGetY(v[i].rmtmp.*r),
-                             XMVectorGetZ(v[i].rmtmp.*r));
-        f.close();
+        std::ofstream output(std::format("../{}", file_name), std::ios::trunc);
+        for (size_t index = 0; index < values.size(); ++index)
+            output << std::format("{} {},{},{}\n", index, values[index][0], values[index][1], values[index][2]);
+        output.close();
     }
     __debugbreak();
 }
 #endif
 
 void Renderer::Calculate() {
-    size_t i;
     if (frame < 300) {
-        auto repl = sin(XMConvertToRadians(frame * 45.83662439235437)) * 12;
-#pragma omp parallel for default(none) shared(datavecs, sizes, repl, light_pos)
-        for (i = light_pos - 1; i < light_pos + sizes.light; ++i)
-            datavecs[i].wave_height = XMVectorReplicate(repl);
-    }
-#pragma omp parallel for default(none) shared(datavecs, sizes, ACCUMULATED_EXPOSURE)
-    for (i = 0; i < sizes.image_data; ++i) {
-        const auto ve = datavecs[i];
-        const auto nwh = XMVectorAdd(ve.wave_height, ve.wave_velocity);
-        datavecs[i] = vec_ent_t {
-                .wave_height = nwh,
-                .wave_velocity = ve.wave_velocity,
-                .accumulated_light = XMVectorAdd(XMVectorMultiply(XMVectorAbs(nwh), XMVectorReplicate(ACCUMULATED_EXPOSURE)), ve.accumulated_light),
-                .rgb_mass = ve.rgb_mass,
-                .rmtmp = {
-                        .a = XMVectorZero(),
-                        .b = XMVectorZero(),
-                        .c = XMVectorZero(),
-                        .d = XMVectorZero(),
-                }
-        };
+        auto light_height = std::sin(static_cast<float>(frame * 45.83662439235437) * (std::numbers::pi_v<float> / 180.0f)) * 12;
+
+#pragma omp parallel for default(none) shared(wave_height, sizes, light_height, light_position)
+        for (std::size_t pixel_index = light_position - 1; pixel_index < light_position + sizes.light_length; ++pixel_index) {
+            wave_height[pixel_index] = vec4_replicate(light_height);
+        }
     }
 
-#pragma omp parallel for default(none) shared(datavecs, sizes)
-    for (i = 1; i < sizes.image_data; ++i)
-        datavecs[i].rmtmp.a = datavecs[i - 1].wave_height;
-
-#pragma omp parallel for default(none) shared(datavecs, sizes)
-    for (i = 0; i < sizes.image_data - 1; ++i)
-        datavecs[i].rmtmp.b = datavecs[i + 1].wave_height;
-
-#pragma omp parallel for default(none) shared(datavecs, sizes)
-    for (i = sizes.view; i < sizes.image_data; ++i)
-        datavecs[i].rmtmp.c = datavecs[i - sizes.view].wave_height;
-
-#pragma omp parallel for default(none) shared(datavecs, sizes)
-    for (i = sizes.view; i < sizes.image_data; ++i)
-        datavecs[i - sizes.view].rmtmp.d = datavecs[i].wave_height;
-
-#pragma omp parallel for default(none) shared(datavecs)
-    for (i = 0; i < datavecs.size(); ++i) {
-        auto& dvi = datavecs[i];
-        auto d = XMVectorAdd(
-                XMVectorAdd(
-                        XMVectorAdd(dvi.rmtmp.a, dvi.rmtmp.b),
-                        dvi.rmtmp.c
-                ),
-                dvi.rmtmp.d
-        );
-        dvi.wave_velocity = XMVectorAdd(
-                dvi.wave_velocity,
-                XMVectorMultiply(
-                        XMVectorSubtract(
-                                XMVectorDivide(d, XMVectorReplicate(4)),
-                                dvi.wave_height
-                        ),
-                        dvi.rgb_mass)
-                );
+#pragma omp parallel for default(none) shared(wave_height, wave_velocity, accumulated_light, sizes, ACCUMULATED_EXPOSURE)
+    for (std::size_t pixel_index = 0; pixel_index < sizes.pixel_count; ++pixel_index) {
+        const auto new_height = wave_height[pixel_index] + wave_velocity[pixel_index];
+        wave_height[pixel_index] = new_height;
+        accumulated_light[pixel_index] = vec4_abs(new_height) * ACCUMULATED_EXPOSURE + accumulated_light[pixel_index];
     }
+
+    // only wave_velocity is written here, so neighboring heights can be read in place; out of range ones count as 0
+#pragma omp parallel for default(none) shared(wave_height, wave_velocity, rgb_mass, sizes)
+    for (std::size_t pixel_index = 0; pixel_index < sizes.pixel_count; ++pixel_index) {
+        const auto left_height = pixel_index >= 1 ? wave_height[pixel_index - 1] : vec4 {};
+        const auto right_height = pixel_index + 1 < sizes.pixel_count ? wave_height[pixel_index + 1] : vec4 {};
+        const auto upper_height = pixel_index >= sizes.view_width ? wave_height[pixel_index - sizes.view_width] : vec4 {};
+        const auto lower_height = pixel_index + sizes.view_width < sizes.pixel_count ? wave_height[pixel_index + sizes.view_width] : vec4 {};
+        wave_velocity[pixel_index] += ((left_height + right_height + upper_height + lower_height) / 4.0f - wave_height[pixel_index]) * rgb_mass[pixel_index];
+    }
+
     ++frame;
 }
 
 void Renderer::Render() {
-#pragma omp parallel for default(none) shared(datavecs, sizes, pixel_mass, rmrgbdv)
-    for (size_t i = 0; i < sizes.image_data; ++i) {
-        const auto dvv = datavecs[i];
-        const auto iv = XMVectorMultiply(
-                XMVectorPow(
-                        XMVectorDivide(
-                                XMVectorSubtract(
-                                        XMVectorAdd(dvv.accumulated_light, XMVectorSplatOne()),
-                                        XMVectorAbs(
-                                                XMVectorSubtract(dvv.accumulated_light, XMVectorSplatOne())
-                                        )
-                                ),
-                                XMVectorReplicate(2)
-                        ),
-                        XMVectorReplicate(2)
-                ),
-                XMVectorReplicate(255)
-        );
-        auto pv = pixel_mass[i] < 1 ?
-                  XMVectorDivide(
-                          XMVectorSubtract(
-                                  XMVectorAdd(
-                                          XMVectorAdd(iv, GLASS_COLORS),
-                                          XMVectorReplicate(255)
-                                  ),
-                                  XMVectorAbs(
-                                          XMVectorSubtract(
-                                                  XMVectorAdd(iv, GLASS_COLORS),
-                                                  XMVectorReplicate(255)
-                                          )
-                                  )
-                          ),
-                          XMVectorReplicate(2)
-                  ) : iv;
-        rmrgbdv[i] = RGB(lroundl(XMVectorGetX(pv)), lroundl(XMVectorGetY(pv)), lroundl(XMVectorGetZ(pv)));
+#pragma omp parallel for default(none) shared(accumulated_light, sizes, pixel_mass, pixel_colors)
+    for (size_t pixel_index = 0; pixel_index < sizes.pixel_count; ++pixel_index) {
+        const auto exposure = vec4_min(accumulated_light[pixel_index], 1.0f);
+        const auto base_color = exposure * exposure * 255.0f;
+        const auto final_color = pixel_mass[pixel_index] < 1 ? vec4_min(base_color + GLASS_COLORS, 255.0f) : base_color;
+        pixel_colors[pixel_index] = RGB(lroundl(final_color[0]), lroundl(final_color[1]), lroundl(final_color[2]));
     }
-    auto bmi = BITMAPINFO {
+
+    auto bitmap_info = BITMAPINFO {
             .bmiHeader = {
                     .biSize = sizeof(BITMAPINFOHEADER),
-                    .biWidth = sizes.view,
-                    .biHeight = -sizes.view,
+                    .biWidth = sizes.view_width,
+                    .biHeight = -sizes.view_width,
                     .biPlanes = 1,
                     .biBitCount = 32,
                     .biCompression = BI_RGB,
@@ -148,45 +73,51 @@ void Renderer::Render() {
                     .biClrImportant = 0,
             }
     };
-    hdcRender_mutex.lock();
-    if (!SetDIBitsToDevice(hdcRender,
-                           0, 0, sizes.view, sizes.view,
+
+    render_dc_mutex.lock();
+
+    if (!SetDIBitsToDevice(render_dc,
+                           0, 0, sizes.view_width, sizes.view_width,
                            0, 0,
-                           0, sizes.view,
-                           rmrgbdv.data(), &bmi, DIB_RGB_COLORS))
+                           0, sizes.view_width,
+                           pixel_colors.data(), &bitmap_info, DIB_RGB_COLORS))
+
         throw std::runtime_error("Failed to set DIBits");
-    hdcRender_mutex.unlock();
+    render_dc_mutex.unlock();
 
     {
-        if (!std::filesystem::exists(std::format("./out/s{:02X}", sizes.basic)))
-            std::filesystem::create_directory(std::format("./out/s{:02X}", sizes.basic));
-        std::ofstream file(std::format("./out/s{:02X}/t{:05}.bmp", sizes.basic, tick), std::ios::binary);
-        BITMAPFILEHEADER bfh = {
+        if (!std::filesystem::exists(std::format("./out/s{:02X}", sizes.scale)))
+            std::filesystem::create_directory(std::format("./out/s{:02X}", sizes.scale));
+
+        std::ofstream bitmap_file(std::format("./out/s{:02X}/t{:05}.bmp", sizes.scale, tick), std::ios::binary);
+
+        BITMAPFILEHEADER bitmap_file_header = {
                 .bfType = 0x4D42,
-                .bfSize = static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + sizes.image_data * 4),
+                .bfSize = static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + sizes.pixel_count * 4),
                 .bfReserved1 = 0,
                 .bfReserved2 = 0,
                 .bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER),
         };
-        file.write(reinterpret_cast<const char*>(&bfh), sizeof(BITMAPFILEHEADER));
-        file.write(reinterpret_cast<const char*>(&bmi.bmiHeader), sizeof(BITMAPINFOHEADER));
-        file.write(reinterpret_cast<const char*>(rmrgbdv.data()), sizes.image_data * 4);
-        file.close();
+
+        bitmap_file.write(reinterpret_cast<const char*>(&bitmap_file_header), sizeof(BITMAPFILEHEADER));
+        bitmap_file.write(reinterpret_cast<const char*>(&bitmap_info.bmiHeader), sizeof(BITMAPINFOHEADER));
+        bitmap_file.write(reinterpret_cast<const char*>(pixel_colors.data()), sizes.pixel_count * 4);
+        bitmap_file.close();
     }
 }
 
-DWORD WINAPI Renderer::Thread(LPVOID lpThreadParameter) {
-    auto rd = (Renderer*)lpThreadParameter;
+DWORD WINAPI Renderer::Thread(LPVOID thread_parameter) {
+    auto renderer = (Renderer*)thread_parameter;
     while (TRUE) {
-        HANDLE handles[2] = {rd->hStopRenderEvent, rd->hNextRenderEvent};
-        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0)
+        HANDLE event_handles[2] = {renderer->stop_render_event, renderer->next_render_event};
+        if (WaitForMultipleObjects(2, event_handles, FALSE, INFINITE) == WAIT_OBJECT_0)
             break;
-        ResetEvent(rd->hNextRenderEvent);
-        for (size_t i = 0; i < 16; ++i)
-            rd->Calculate();
-        rd->Render();
-        ++rd->tick;
-        PostMessageW(rd->hWnd, WM_COPYRENDER, 0, 0);
+        ResetEvent(renderer->next_render_event);
+        for (size_t step = 0; step < 16; ++step)
+            renderer->Calculate();
+        renderer->Render();
+        ++renderer->tick;
+        PostMessageW(renderer->window, WM_COPYRENDER, 0, 0);
     }
     return 0;
 }

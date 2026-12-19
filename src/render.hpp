@@ -1,7 +1,8 @@
-#ifndef LIGHTSIM_RENDER_HPP
-#define LIGHTSIM_RENDER_HPP
-#include <DirectXMath.h>
-#include <Windows.h>
+#pragma once
+
+#include "vec4.hpp"
+
+#include <windows.h>
 #include <span>
 #include <mutex>
 #include <cmath>
@@ -16,101 +17,102 @@
 #define DVACCUMULATED_LIGHT (2)
 #define DVRGB_MASS (3)
 
-#define COLOR_SHIFT (DirectX::XMVectorSet(0.06, 0L, -0.06, 0))
-#define GLASS_COLORS (DirectX::XMVectorSet(25, 25, 25, 0))
+#define COLOR_SHIFT (vec4 {0.06f, 0.0f, -0.06f, 0.0f})
+#define GLASS_COLORS (vec4 {25.0f, 25.0f, 25.0f, 0.0f})
 
 struct Renderer final {
     struct sizes_t {
-        long basic;
-        long view;
-        long image_data;
-        long light;
+        long scale;
+        long view_width;
+        long pixel_count;
+        long light_length;
     } const sizes;
-    struct vec_ent_t {
-        DirectX::XMVECTOR wave_height;
-        DirectX::XMVECTOR wave_velocity;
-        DirectX::XMVECTOR accumulated_light;
-        DirectX::XMVECTOR rgb_mass;
-        struct rmtmp_t {
-            DirectX::XMVECTOR a;
-            DirectX::XMVECTOR b;
-            DirectX::XMVECTOR c;
-            DirectX::XMVECTOR d;
-        } rmtmp;
-    };
+
     constexpr static float ACCUMULATED_EXPOSURE = 0.0005;
-    std::vector<vec_ent_t> datavecs;
-    std::vector<DirectX::XMVECTOR> rmtmpv;
+    std::vector<vec4> wave_height;
+    std::vector<vec4> wave_velocity;
+    std::vector<vec4> accumulated_light;
+    std::vector<vec4> rgb_mass;
     std::vector<float> pixel_mass;
-    std::vector<COLORREF> rmrgbdv;
-    HANDLE hStopRenderEvent;
-    HANDLE hRenderThread;
-    HWND hWnd;
+
+    std::vector<COLORREF> pixel_colors;
+
+    HANDLE stop_render_event;
+
+    HANDLE render_thread;
+    HWND window;
     long frame;
     long tick;
-    long light_pos;
-    std::mutex hdcRender_mutex;
-    HDC hdcRender;
-    HBITMAP hbmOldRender;
+    long light_position;
+    std::mutex render_dc_mutex;
+    HDC render_dc;
+    HBITMAP previous_render_bitmap;
     std::mutex error_mutex;
     std::wstring error;
-    HANDLE hNextRenderEvent;
+    HANDLE next_render_event;
 
-    explicit Renderer(HWND hWnd, int initial_size) : sizes(initial_size,
-                                                           initial_size * 100,
-                                                           (initial_size * 100) * (initial_size * 100),
-                                                           lroundl(initial_size * 100.0 / 6.0)),
-                                                     datavecs(sizes.image_data),
-                                                     rmtmpv(sizes.image_data),
-                                                     pixel_mass(sizes.image_data),
-                                                     rmrgbdv(sizes.image_data),
-                                                     hWnd(hWnd),
-                                                     frame(0),
-                                                     tick(0),
-                                                     light_pos(static_cast<long>(floor(sizes.view / 5.0) * sizes.view + floor(sizes.view / 5.0) + 1)) {
+    explicit Renderer(HWND window, int initial_scale) : sizes(initial_scale,
+                                                              initial_scale * 100,
+                                                              (initial_scale * 100) * (initial_scale * 100),
+                                                              lroundl(initial_scale * 100.0 / 6.0)),
+                                                        wave_height(sizes.pixel_count),
+                                                        wave_velocity(sizes.pixel_count),
+                                                        accumulated_light(sizes.pixel_count),
+                                                        rgb_mass(sizes.pixel_count),
+                                                        pixel_mass(sizes.pixel_count),
+                                                        pixel_colors(sizes.pixel_count),
+                                                        window(window),
+                                                        frame(0),
+                                                        tick(0),
+                                                        light_position(static_cast<long>(floor(sizes.view_width / 5.0) * sizes.view_width + floor(sizes.view_width / 5.0) + 1)) {
         omp_set_num_threads(omp_get_max_threads());
-#pragma omp parallel for default(none) shared(pixel_mass, sizes, datavecs)
-        for (size_t i = 0; i < sizes.image_data; ++i) {
-            pixel_mass[i] = sqrt(pow(floor(i / sizes.view) - (sizes.view / 2.0), 2) +
-                                 pow(((int)(i - 1) % sizes.view) - (sizes.view / 2.0), 2)) < sizes.view / 4.0 ? 0.75 : 1;
+#pragma omp parallel for default(none) shared(pixel_mass, sizes, rgb_mass)
+        for (size_t pixel_index = 0; pixel_index < sizes.pixel_count; ++pixel_index) {
+            pixel_mass[pixel_index] = sqrt(pow(floor(pixel_index / sizes.view_width) - (sizes.view_width / 2.0), 2) +
+                                           pow(((int)(pixel_index - 1) % sizes.view_width) - (sizes.view_width / 2.0), 2)) < sizes.view_width / 4.0 ? 0.75 : 1;
             // shift it ahead of time, so we don't have to waste time calculating in the render method
-            datavecs[i].rgb_mass = DirectX::XMVectorSubtract(DirectX::XMVectorReplicate(pixel_mass[i]), COLOR_SHIFT);
+            rgb_mass[pixel_index] = pixel_mass[pixel_index] - COLOR_SHIFT;
         }
-        hNextRenderEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!hNextRenderEvent)
+
+        next_render_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!next_render_event)
             throw std::runtime_error("Failed to create next render event\n");
-        hStopRenderEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!hStopRenderEvent)
+
+        stop_render_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stop_render_event)
             throw std::runtime_error("Failed to create stop render event\n");
-        auto referenceDC = CreateDCW(L"DISPLAY", nullptr, nullptr, nullptr);
-        if (!referenceDC)
+
+        auto reference_dc = CreateDCW(L"DISPLAY", nullptr, nullptr, nullptr);
+        if (!reference_dc)
             throw std::runtime_error("Failed to create reference DC\n");
-        hdcRender = CreateCompatibleDC(referenceDC);
-        if (!hdcRender)
+
+        render_dc = CreateCompatibleDC(reference_dc);
+        if (!render_dc)
             throw std::runtime_error("Failed to create render DC\n");
-        auto hbmRender = CreateCompatibleBitmap(referenceDC, sizes.view, sizes.view);
-        if (!hbmRender)
+
+        auto render_bitmap = CreateCompatibleBitmap(reference_dc, sizes.view_width, sizes.view_width);
+        if (!render_bitmap)
             throw std::runtime_error("Failed to create render bitmap\n");
-        hbmOldRender = static_cast<HBITMAP>(SelectObject(hdcRender, hbmRender));
-        if (!hbmOldRender)
+
+        previous_render_bitmap = static_cast<HBITMAP>(SelectObject(render_dc, render_bitmap));
+        if (!previous_render_bitmap)
             throw std::runtime_error("Failed to select render bitmap\n");
-        if (!DeleteDC(referenceDC))
+
+        if (!DeleteDC(reference_dc))
             throw std::runtime_error("Failed to delete reference DC\n");
     }
 
     ~Renderer() {
-        SetEvent(hStopRenderEvent);
-        WaitForSingleObject(hRenderThread, INFINITE);
-        CloseHandle(hRenderThread);
-        CloseHandle(hNextRenderEvent);
-        CloseHandle(hStopRenderEvent);
-        DeleteObject(SelectObject(hdcRender, hbmOldRender));
-        DeleteDC(hdcRender);
+        SetEvent(stop_render_event);
+        WaitForSingleObject(render_thread, INFINITE);
+        CloseHandle(render_thread);
+        CloseHandle(next_render_event);
+        CloseHandle(stop_render_event);
+        DeleteObject(SelectObject(render_dc, previous_render_bitmap));
+        DeleteDC(render_dc);
     }
 
     void Calculate();
     void Render();
-    static DWORD WINAPI Thread(LPVOID lpThreadParameter);
+    static DWORD WINAPI Thread(LPVOID thread_parameter);
 };
-
-#endif /* LIGHTSIM_RENDER_HPP */

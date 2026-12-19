@@ -18,29 +18,29 @@ static LRESULT WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
             hdcRenderDCCopy = CreateCompatibleDC(referenceDC);
             if (!hdcRenderDCCopy)
                 throw std::runtime_error("Failed to create back buffer DC");
-            hbmOldRenderDCCopy = static_cast<HBITMAP>(SelectObject(hdcRenderDCCopy, CreateCompatibleBitmap(referenceDC, rd->sizes.view, rd->sizes.view)));
+            hbmOldRenderDCCopy = static_cast<HBITMAP>(SelectObject(hdcRenderDCCopy, CreateCompatibleBitmap(referenceDC, rd->sizes.view_width, rd->sizes.view_width)));
             if (!hbmOldRenderDCCopy)
                 throw std::runtime_error("Failed to create back buffer bitmap");
             if (!DeleteDC(referenceDC))
                 throw std::runtime_error("Failed to delete reference DC");
-            rd->hRenderThread = CreateThread(nullptr, 0, Renderer::Thread, rd, 0, nullptr);
+            rd->render_thread = CreateThread(nullptr, 0, Renderer::Thread, rd, 0, nullptr);
             break;
         }
         case WM_COPYRENDER: {
             RECT rcClient;
-            rd->hdcRender_mutex.lock();
+            rd->render_dc_mutex.lock();
             GetClientRect(hWnd, &rcClient);
             if (!BitBlt(hdcRenderDCCopy,
                         0,
                         0,
-                        rd->sizes.view,
-                        rd->sizes.view,
-                        rd->hdcRender,
+                        rd->sizes.view_width,
+                        rd->sizes.view_width,
+                        rd->render_dc,
                         0,
                         0,
                         SRCCOPY))
                 throw std::runtime_error("Failed to call BitBlt");
-            rd->hdcRender_mutex.unlock();
+            rd->render_dc_mutex.unlock();
             RedrawWindow(hWnd, nullptr, nullptr, RDW_INVALIDATE);
             break;
         }
@@ -50,7 +50,7 @@ static LRESULT WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
             SetStretchBltMode(hdcWindow, HALFTONE);
             if (bIsRenderingKeyDown && rd->tick < 1500) {
                 SetWindowTextW(hWnd, std::format(L"LightSim - F{:010} T{:05} - Rendering...", rd->frame, rd->tick).c_str());
-                SetEvent(rd->hNextRenderEvent);
+                SetEvent(rd->next_render_event);
             } else
                 SetWindowTextW(hWnd, std::format(L"LightSim - F{:010} T{:05}", rd->frame, rd->tick).c_str());
             RECT rcClient;
@@ -82,8 +82,8 @@ static LRESULT WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
                             hdcRenderDCCopy,
                             0,
                             0,
-                            rd->sizes.view,
-                            rd->sizes.view,
+                            rd->sizes.view_width,
+                            rd->sizes.view_width,
                             SRCCOPY))
                 throw std::runtime_error("Failed to call StretchBlt");
             if (!BitBlt(hdcWindow, 0, 0, rcClient.right, rcClient.bottom, hdcWindow2, 0, 0, SRCCOPY))
@@ -101,7 +101,7 @@ static LRESULT WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
                 case VK_SPACE:
                     if (!bIsRenderingKeyDown) {
                         SetWindowTextW(hWnd, std::format(L"LightSim - F{:010} T{:05} - Rendering...", rd->frame, rd->tick).c_str());
-                        SetEvent(rd->hNextRenderEvent);
+                        SetEvent(rd->next_render_event);
                         bIsRenderingKeyDown = true;
                     }
                     break;
