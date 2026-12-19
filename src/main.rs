@@ -5,11 +5,12 @@ use std::f64::consts::TAU;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, ValueEnum};
 
-const FORMATS: &str = "png, ppm, raw";
+const FORMATS: &str = "png, ppm, raw, progress";
 
 /// Waves with shorter periods than this are too fast for the grid to carry.
 const MIN_LIGHT_PERIOD: f64 = 4.0;
@@ -23,9 +24,11 @@ const OUTPUT_HELP: &str = "\
 Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
 
 Formats:
-  png  compression=none|fastest|fast|balanced|high (default: fast)
-  ppm  uncompressed, with a small header on each frame
-  raw  uncompressed 8-bit RGB with no headers
+  png       compression=none|fastest|fast|balanced|high (default: fast)
+  ppm       uncompressed, with a small header on each frame
+  raw       uncompressed 8-bit RGB with no headers
+  progress  lines like \"frame=420 fps=390 time=1077\" instead of images, with time in milliseconds
+            interval=SECONDS between lines, or 0 for every frame (default: 0.5)
 
 Without a format, the target's extension decides, or ppm for stdout.
 
@@ -34,7 +37,9 @@ Targets:
   out/{:05}.png    one file per frame, numbered from 0 and padded to 5 digits
   anything else    one file or pipe that every frame is written to
 
-{} is the frame number without padding, and {frame} and {frame:05} also work. Write {{ and }} for plain braces.";
+{} is the frame number without padding, and {frame} and {frame:05} also work. {time} or {time:08} is when the frame \
+was drawn, in milliseconds since the start, and has to be used along with the frame number. Write {{ and }} for plain \
+braces.";
 
 /// Simulates light as waves passing through a glass disc.
 #[derive(Debug, Parser)]
@@ -158,11 +163,17 @@ enum OutputError {
     #[error("the target is empty")]
     EmptyTarget,
 
-    #[error("'{{{0}}}' isn't a valid placeholder (use {{}}, {{:05}}, {{frame}} or {{frame:05}})")]
+    #[error("'{{{0}}}' isn't a valid placeholder (use {{}}, {{:05}}, {{frame:05}} or {{time:08}})")]
     InvalidPlaceholder(String),
 
     #[error("unmatched brace in '{0}' (write {{{{ or }}}} for a plain brace)")]
     UnmatchedBrace(String),
+
+    #[error("'{0}' needs the frame number as well, because frames can have the same time")]
+    TimeWithoutFrame(String),
+
+    #[error("progress can't be split into one file per frame")]
+    ProgressFiles,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,10 +199,13 @@ impl FromStr for Output {
                 .ok_or_else(|| OutputError::NoFormat(target.to_owned()))?,
         };
 
-        Ok(Self {
-            format,
-            target: target.parse()?,
-        })
+        let target = target.parse()?;
+
+        if matches!((&format, &target), (Format::Progress { .. }, Target::Files(_))) {
+            return Err(OutputError::ProgressFiles);
+        }
+
+        Ok(Self { format, target })
     }
 }
 
@@ -210,6 +224,9 @@ enum Format {
     Png { compression: Compression },
     Ppm,
     Raw,
+
+    /// Text about each frame instead of its pixels.
+    Progress { interval: Duration },
 }
 impl Format {
     /// The format with default options.
@@ -220,6 +237,9 @@ impl Format {
             }),
             "ppm" => Some(Self::Ppm),
             "raw" => Some(Self::Raw),
+            "progress" => Some(Self::Progress {
+                interval: Duration::from_millis(500),
+            }),
             _ => None,
         }
     }
@@ -229,6 +249,7 @@ impl Format {
             Self::Png { .. } => "png",
             Self::Ppm => "ppm",
             Self::Raw => "raw",
+            Self::Progress { .. } => "progress",
         }
     }
 
@@ -250,20 +271,33 @@ impl Format {
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), OutputError> {
+        let invalid = || OutputError::InvalidValue {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        };
+
         match (&mut *self, key) {
             (Self::Png { compression }, "compression") => {
-                *compression = Compression::from_str(value, true).map_err(|_| OutputError::InvalidValue {
-                    key: key.to_owned(),
-                    value: value.to_owned(),
-                })?;
-
-                Ok(())
+                *compression = Compression::from_str(value, true).map_err(|_| invalid())?;
             }
-            _ => Err(OutputError::UnknownOption {
-                format: self.name(),
-                key: key.to_owned(),
-            }),
+
+            (Self::Progress { interval }, "interval") => {
+                *interval = value
+                    .parse()
+                    .ok()
+                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                    .ok_or_else(invalid)?;
+            }
+
+            _ => {
+                return Err(OutputError::UnknownOption {
+                    format: self.name(),
+                    key: key.to_owned(),
+                });
+            }
         }
+
+        Ok(())
     }
 }
 
@@ -298,6 +332,9 @@ impl FromStr for Target {
 
                 Ok(match template.0.as_slice() {
                     [PathPart::Text(path)] => Self::Stream(path.into()),
+                    parts if !parts.iter().any(|part| matches!(part, PathPart::Frame { .. })) => {
+                        return Err(OutputError::TimeWithoutFrame(text.to_owned()));
+                    }
                     _ => Self::Files(template),
                 })
             }
@@ -315,15 +352,21 @@ enum PathPart {
 
     /// The frame number, padded with zeros to at least this many digits.
     Frame { digits: u8 },
+
+    /// When the frame was drawn, in milliseconds since the start, padded the same way.
+    Time { digits: u8 },
 }
 
 impl PathTemplate {
-    fn path(&self, frame: u32) -> PathBuf {
+    fn path(&self, frame: u32, time: Duration) -> PathBuf {
+        let pad = |number: u128, digits: u8| format!("{number:0digits$}", digits = usize::from(digits));
+
         self.0
             .iter()
             .map(|part| match part {
                 PathPart::Text(text) => text.clone(),
-                PathPart::Frame { digits } => format!("{frame:0digits$}", digits = usize::from(*digits)),
+                PathPart::Frame { digits } => pad(frame.into(), *digits),
+                PathPart::Time { digits } => pad(time.as_millis(), *digits),
             })
             .collect::<String>()
             .into()
@@ -359,10 +402,10 @@ impl FromStr for PathTemplate {
                     parts.push(PathPart::Text(std::mem::take(&mut plain)));
                 }
 
-                parts.push(PathPart::Frame {
-                    digits: parse_digits(placeholder)
+                parts.push(
+                    parse_placeholder(placeholder)
                         .ok_or_else(|| OutputError::InvalidPlaceholder(placeholder.to_owned()))?,
-                });
+                );
 
                 rest = after;
             }
@@ -378,17 +421,26 @@ impl FromStr for PathTemplate {
     }
 }
 
-/// Parses what's between the braces of a placeholder: an optional `frame`, then optionally `:0` and a digit count.
-fn parse_digits(placeholder: &str) -> Option<u8> {
-    let padding = placeholder.strip_prefix("frame").unwrap_or(placeholder);
+/// Parses what's between the braces: `frame`, `time` or nothing, then optionally `:0` and a digit count.
+fn parse_placeholder(text: &str) -> Option<PathPart> {
+    let (name, digits) = match text.split_once(':') {
+        Some((name, padding)) => {
+            let digits = padding.strip_prefix('0')?;
 
-    if padding.is_empty() {
-        return Some(0);
+            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+
+            (name, digits.parse().ok()?)
+        }
+        None => (text, 0),
+    };
+
+    match name {
+        "" | "frame" => Some(PathPart::Frame { digits }),
+        "time" => Some(PathPart::Time { digits }),
+        _ => None,
     }
-
-    let digits = padding.strip_prefix(":0")?;
-
-    digits.bytes().all(|byte| byte.is_ascii_digit()).then(|| digits.parse().ok())?
 }
 
 fn main() {
@@ -419,14 +471,14 @@ mod tests {
         text.parse()
     }
 
-    /// The format, and the path of frame 7.
+    /// The format, and the path of frame 7, drawn after 1.234 seconds.
     fn files(text: &str) -> (Format, String) {
         let output = parse(text).unwrap();
         let Target::Files(template) = output.target else {
             panic!("{text} isn't one file per frame");
         };
 
-        (output.format, template.path(7).to_str().unwrap().to_owned())
+        (output.format, template.path(7, Duration::from_millis(1234)).to_str().unwrap().to_owned())
     }
 
     fn stream(format: Format, path: &str) -> Output {
@@ -494,6 +546,25 @@ mod tests {
     }
 
     #[test]
+    fn progress() {
+        for (text, milliseconds) in [
+            ("progress:log", 500),
+            ("progress,interval=0:log", 0),
+            ("progress,interval=1.5:log", 1500),
+        ] {
+            let interval = Duration::from_millis(milliseconds);
+            assert_eq!(parse(text), Ok(stream(Format::Progress { interval }, "log")));
+        }
+
+        for value in ["-1", "nan", "inf", "fast", ""] {
+            let text = format!("progress,interval={value}:log");
+            assert!(matches!(parse(&text), Err(OutputError::InvalidValue { .. })), "{text}");
+        }
+
+        assert_eq!(parse("progress:{}.txt"), Err(OutputError::ProgressFiles));
+    }
+
+    #[test]
     fn placeholders() {
         for (text, path) in [
             ("{}.png", "7.png"),
@@ -501,6 +572,8 @@ mod tests {
             ("{frame:03}.png", "007.png"),
             ("{{{}}}.png", "{7}.png"),
             ("{}/{:02}.png", "7/07.png"),
+            ("{frame:03}_{time:08}.png", "007_00001234.png"),
+            ("{time}-{}.png", "1234-7.png"),
         ] {
             assert_eq!(files(text).1, path);
         }
@@ -513,6 +586,10 @@ mod tests {
 
         for text in ["{.png", "}.png", "{:05.png"] {
             assert!(matches!(parse(text), Err(OutputError::UnmatchedBrace(_))), "{text}");
+        }
+
+        for text in ["{time}.png", "out/{time:08}.png"] {
+            assert!(matches!(parse(text), Err(OutputError::TimeWithoutFrame(_))), "{text}");
         }
 
         assert_eq!(parse("png:"), Err(OutputError::EmptyTarget));
