@@ -17,3 +17,8 @@ thiserror = "2"
 
 [dev-dependencies]
 criterion = "0.8"
+
+# only runs when asked for: cargo test --test reference
+[[test]]
+name = "reference"
+test = false
