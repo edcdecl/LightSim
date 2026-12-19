@@ -1,5 +1,6 @@
 #![warn(clippy::pedantic)]
 
+use std::array;
 use std::f64::consts::TAU;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
@@ -8,6 +9,9 @@ use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use spin::{Barrier, Mutex, RwLock};
 
 const LIGHT_AMPLITUDE: f32 = 12.0;
+
+/// Pixels drawn at a time, enough to fill several SIMD registers.
+const BLOCK_LEN: usize = 32;
 
 /// Mass outside the glass, before the color shift.
 pub const CLEAR_MASS: f32 = 1.0;
@@ -98,17 +102,55 @@ fn accelerate_waves(velocity: &mut [f32], mass: &[f32], padded_height: &[f32], w
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn color_value(accumulated_light: f32, is_glass: bool, glass_tint: f32) -> u8 {
-    let value = accumulated_light.min(1.0).powi(2) * 255.0;
+/// Converts one color of `N` pixels to bytes. `tint` is added to each.
+///
+/// The compiler only vectorizes this well as separate plain loops, without `round() as u8` or `map` on the arrays. Check
+/// the speed of [`Simulation::render`] after changing it.
+fn color_bytes<const N: usize>(accumulated_light: &[f32; N], tint: &[f32; N]) -> [u8; N] {
+    /// Adding this to a whole number below it puts the number in the lowest bits of the float.
+    const TWO_POW_23: f32 = 8_388_608.0;
 
-    let value = if is_glass {
-        (value + glass_tint).min(255.0)
-    } else {
-        value
-    };
+    /// The largest float below a half. Adding exactly a half would round the float just below 0.5 up to 1.
+    const ALMOST_HALF: f32 = 0.499_999_97;
 
-    value.round() as u8
+    let mut values = [0.0; N];
+
+    for i in 0..N {
+        values[i] = (accumulated_light[i].min(1.0).powi(2) * 255.0 + tint[i]).min(255.0);
+    }
+
+    let mut bits = [0; N];
+
+    for i in 0..N {
+        bits[i] = ((values[i] + ALMOST_HALF).floor() + TWO_POW_23).to_bits();
+    }
+
+    let mut bytes = [0; N];
+
+    for i in 0..N {
+        bytes[i] = bits[i].to_le_bytes()[0];
+    }
+
+    bytes
+}
+
+fn draw_pixels<const N: usize>(
+    pixels: &mut [[u8; 3]; N],
+    glass: &[bool; N],
+    accumulated_light: [&[f32; N]; 3],
+    glass_tint: f32,
+) {
+    let mut tint = [0.0; N];
+
+    for i in 0..N {
+        tint[i] = if glass[i] { glass_tint } else { 0.0 };
+    }
+
+    let [red, green, blue] = accumulated_light.map(|light| color_bytes(light, &tint));
+
+    for i in 0..N {
+        pixels[i] = [red[i], green[i], blue[i]];
+    }
 }
 
 /// Represents a color channel (red, green, blue) of one band.
@@ -403,37 +445,20 @@ impl Simulation {
                     let band = band.lock();
                     let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
 
-                    for (i, (pixel, &is_glass)) in pixels.as_chunks_mut().0.iter_mut().zip(&band.glass).enumerate() {
-                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass, glass_tint));
-                        *pixel = [red, green, blue];
+                    let (pixels, last_pixels) = pixels.as_chunks_mut().0.as_chunks_mut::<BLOCK_LEN>();
+                    let (glass, last_glass) = band.glass.as_chunks();
+                    let (red, last_red) = red.as_chunks();
+                    let (green, last_green) = green.as_chunks();
+                    let (blue, last_blue) = blue.as_chunks();
+
+                    for (i, pixels) in pixels.iter_mut().enumerate() {
+                        draw_pixels(pixels, &glass[i], [&red[i], &green[i], &blue[i]], glass_tint);
                     }
-                });
-        });
-    }
 
-    /// Draws the light accumulated so far as `0x00RRGGBB` pixels, row by row from the top.
-    ///
-    /// This is the previous version of [`Simulation::render`], kept to compare their speed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `pixels` doesn't hold exactly `width * height` pixels.
-    pub fn render_u32(&self, pixels: &mut [u32]) {
-        assert_eq!(pixels.len(), self.width * self.height, "wrong number of pixels");
-
-        let glass_tint = self.settings.glass_tint;
-
-        self.pool.install(|| {
-            pixels
-                .par_chunks_mut(self.band_len)
-                .zip(self.bands.par_iter())
-                .for_each(|(pixels, band)| {
-                    let band = band.lock();
-                    let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
-
-                    for (i, (pixel, &is_glass)) in pixels.iter_mut().zip(&band.glass).enumerate() {
-                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass, glass_tint));
-                        *pixel = u32::from_be_bytes([0, red, green, blue]);
+                    // whatever doesn't fill a block is drawn one pixel at a time
+                    for (i, pixel) in last_pixels.iter_mut().enumerate() {
+                        let light = [&last_red[i], &last_green[i], &last_blue[i]].map(array::from_ref);
+                        draw_pixels(array::from_mut(pixel), array::from_ref(&last_glass[i]), light, glass_tint);
                     }
                 });
         });
