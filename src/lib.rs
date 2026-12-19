@@ -57,6 +57,22 @@ impl Default for Settings {
 
 pub const DEFAULT_SETTINGS: Settings = Settings::const_default();
 
+/// Size of the grid in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+impl Size {
+    #[must_use]
+    pub const fn square(side: NonZeroU32) -> Self {
+        Self {
+            width: side,
+            height: side,
+        }
+    }
+}
+
 fn move_waves(height: &mut [f32], accumulated_light: &mut [f32], velocity: &[f32], exposure: f32) {
     for ((height, light), velocity) in height.iter_mut().zip(accumulated_light).zip(velocity) {
         *height += velocity;
@@ -164,6 +180,7 @@ pub struct Simulation {
     settings: Settings,
 
     width: usize,
+    height: usize,
 
     /// Pixels in each band, except that the last one can be shorter.
     band_len: usize,
@@ -180,13 +197,15 @@ pub struct Simulation {
     steps: u64,
 }
 impl Simulation {
-    /// Creates a simulation on a square grid, `size` pixels wide. Uses one thread for each physical core.
+    /// Creates a simulation that uses one thread for each physical core.
+    ///
+    /// The glass and the light are laid out in the largest square that fits in the middle of the grid.
     ///
     /// # Panics
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn new(size: NonZeroU32, settings: Settings) -> Self {
+    pub fn new(size: Size, settings: Settings) -> Self {
         let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
 
         Self::with_threads(size, threads, settings)
@@ -200,28 +219,35 @@ impl Simulation {
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn with_threads(size: NonZeroU32, threads: NonZeroUsize, settings: Settings) -> Self {
-        let width = size.get() as usize;
-        let radius = width / 4;
+    pub fn with_threads(size: Size, threads: NonZeroUsize, settings: Settings) -> Self {
+        let width = size.width.get() as usize;
+        let height = size.height.get() as usize;
 
-        let glass: Vec<bool> = (0..width * width)
+        // side of the square that holds the glass and the light
+        let scene = width.min(height);
+        let left = (width - scene) / 2;
+        let top = (height - scene) / 2;
+
+        let radius = scene / 4;
+
+        let glass: Vec<bool> = (0..width * height)
             .map(|pixel| {
-                let row_distance = (pixel / width).abs_diff(width / 2);
+                let row_distance = (pixel / width).abs_diff(top + scene / 2);
 
                 // the disc sits one pixel right of center
-                let column_distance = (pixel % width).abs_diff(width / 2 + 1);
+                let column_distance = (pixel % width).abs_diff(left + scene / 2 + 1);
 
                 row_distance.pow(2) + column_distance.pow(2) < radius.pow(2)
             })
             .collect();
 
         // the light source lies along a single row
-        let light_start = width / 5 * width + width / 5;
+        let light_start = (top + scene / 5) * width + left + scene / 5;
 
-        // a sixth of the width, rounded to nearest, plus one
-        let light_len = (width + 3) / 6 + 1;
+        // a sixth of the scene, rounded to nearest, plus one
+        let light_len = (scene + 3) / 6 + 1;
 
-        let band_len = width.div_ceil(threads.get()) * width;
+        let band_len = height.div_ceil(threads.get()) * width;
 
         let bands: Box<[_]> = glass
             .chunks(band_len)
@@ -259,6 +285,7 @@ impl Simulation {
         Self {
             settings,
             width,
+            height,
             band_len,
             bands,
             edges,
@@ -267,10 +294,16 @@ impl Simulation {
         }
     }
 
-    /// Width of the grid in pixels, which is also its height.
+    /// Width of the grid in pixels.
     #[must_use]
     pub fn width(&self) -> usize {
         self.width
+    }
+
+    /// Height of the grid in pixels.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
     }
 
     /// Number of steps simulated so far.
@@ -355,9 +388,9 @@ impl Simulation {
     ///
     /// # Panics
     ///
-    /// Panics if `pixels` doesn't hold exactly `width * width` pixels.
+    /// Panics if `pixels` doesn't hold exactly `width * height` pixels.
     pub fn render(&self, pixels: &mut [u32]) {
-        assert_eq!(pixels.len(), self.width * self.width, "wrong number of pixels");
+        assert_eq!(pixels.len(), self.width * self.height, "wrong number of pixels");
 
         let glass_tint = self.settings.glass_tint;
 
@@ -375,5 +408,70 @@ impl Simulation {
                     }
                 });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIDE: u32 = 100;
+
+    /// Few enough that nothing has reached the edges of the square, since waves move at most a pixel per step.
+    const STEPS: u32 = 15;
+
+    /// Bright enough to see after so few steps.
+    const SETTINGS: Settings = Settings {
+        exposure: 0.1,
+        ..DEFAULT_SETTINGS
+    };
+
+    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<u32> {
+        let size = Size {
+            width: width.try_into().unwrap(),
+            height: height.try_into().unwrap(),
+        };
+
+        let mut simulation = Simulation::with_threads(size, threads.try_into().unwrap(), SETTINGS);
+        simulation.advance(steps);
+
+        let mut pixels = vec![0; simulation.width() * simulation.height()];
+        simulation.render(&mut pixels);
+        pixels
+    }
+
+    #[test]
+    fn scene_is_centered() {
+        let square = draw(SIDE, SIDE, 2, STEPS);
+        assert!(square.contains(&0x00FF_FFFF), "the light isn't visible");
+
+        for (width, height) in [(250, SIDE), (SIDE, 250), (101, SIDE)] {
+            let left = (width - SIDE) / 2;
+            let top = (height - SIDE) / 2;
+
+            let cropped: Vec<u32> = draw(width, height, 2, STEPS)
+                .chunks(width as usize)
+                .skip(top as usize)
+                .take(SIDE as usize)
+                .flat_map(|row| &row[left as usize..][..SIDE as usize])
+                .copied()
+                .collect();
+
+            assert!(cropped == square, "{width}x{height} has a different scene");
+        }
+    }
+
+    #[test]
+    fn threads_do_not_change_the_result() {
+        for (width, height) in [(60, 25), (25, 60), (50, 1), (1, 50), (1, 1)] {
+            let expected = draw(width, height, 1, 100);
+
+            for threads in [2, 3, 8] {
+                assert!(
+                    draw(width, height, threads, 100) == expected,
+                    "{width}x{height} differs with {threads} threads"
+                );
+            }
+        }
     }
 }

@@ -5,9 +5,9 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
-use light_sim::{DEFAULT_SETTINGS, Simulation};
+use light_sim::{DEFAULT_SETTINGS, Simulation, Size};
 
-const SIZE: NonZeroU32 = NonZeroU32::new(200).unwrap();
+const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
 
 /// The light has been off for a while by now.
 const STEPS: u32 = 464;
@@ -26,7 +26,7 @@ fn matches_cpp_version() {
 
     simulation.advance(STEPS);
 
-    let mut pixels = vec![0; simulation.width() * simulation.width()];
+    let mut pixels = vec![0; simulation.width() * simulation.height()];
 
     simulation.render(&mut pixels);
 

@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
 
 use crate::output::spec::{self, ImageTarget, Output, Stream};
 
@@ -24,9 +24,9 @@ pub struct Args {
     #[arg(short, long = "output", value_name = "OUTPUT", required = true, long_help = spec::HELP)]
     pub outputs: Vec<Output>,
 
-    /// Width and height of the image in pixels
-    #[arg(long, default_value = "800")]
-    pub size: NonZeroU32,
+    /// Size of the image in pixels. A single number makes it square
+    #[arg(long, value_name = "WIDTHxHEIGHT", default_value = "800", value_parser = parse_size)]
+    pub size: Size,
 
     /// Number of frames to write [default: keep going until stopped]
     #[arg(long)]
@@ -136,6 +136,9 @@ enum ArgsError {
 /// An option's value that isn't allowed.
 #[derive(Debug, PartialEq, thiserror::Error)]
 enum ValueError {
+    #[error("must be a width and height like 1920x1080, or one number above 0")]
+    InvalidSize,
+
     #[error("must be a number above 0")]
     NotPositive,
 
@@ -144,6 +147,19 @@ enum ValueError {
 
     #[error("must be three numbers separated by commas")]
     InvalidColorShifts,
+}
+
+fn parse_size(text: &str) -> Result<Size, ValueError> {
+    let side = |text: &str| text.parse().map_err(|_| ValueError::InvalidSize);
+
+    match text.split_once(['x', 'X']) {
+        Some((width, height)) => Ok(Size {
+            width: side(width)?,
+            height: side(height)?,
+        }),
+
+        None => side(text).map(Size::square),
+    }
 }
 
 fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, ValueError> {
@@ -203,6 +219,24 @@ mod tests {
         args.validate().unwrap();
 
         assert_eq!(args.as_settings(), DEFAULT_SETTINGS);
+    }
+
+    #[test]
+    fn sizes() {
+        let size = |width: u32, height: u32| {
+            Ok(Size {
+                width: width.try_into().unwrap(),
+                height: height.try_into().unwrap(),
+            })
+        };
+
+        assert_eq!(parse_size("800"), size(800, 800));
+        assert_eq!(parse_size("1920x1080"), size(1920, 1080));
+        assert_eq!(parse_size("1X2"), size(1, 2));
+
+        for text in ["", "x", "0", "800x", "x600", "0x600", "800x0", "1x2x3", "-1", "800 x 600"] {
+            assert_eq!(parse_size(text), Err(ValueError::InvalidSize), "{text}");
+        }
     }
 
     #[test]
