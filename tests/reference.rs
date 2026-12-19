@@ -26,19 +26,8 @@ fn matches_cpp_version() {
 
     simulation.advance(STEPS);
 
-    let mut pixels = vec![0; simulation.width() * simulation.height()];
-
-    simulation.render(&mut pixels);
-
-    let actual: Vec<u8> = pixels
-        .iter()
-        .flat_map(|pixel| {
-            let [_, red, green, blue] = pixel.to_be_bytes();
-            [red, green, blue]
-        })
-        .collect();
-
-    assert_eq!(actual.len(), expected.len());
+    let mut actual = vec![0; expected.len()];
+    simulation.render(&mut actual);
 
     // rounding can differ between compilers and CPUs
     let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();

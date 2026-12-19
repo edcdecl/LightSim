@@ -384,12 +384,41 @@ impl Simulation {
         }
     }
 
+    /// Draws the light accumulated so far as red, green and blue bytes for each pixel, row by row from
+    /// the top.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pixels` isn't exactly `width * height * 3` bytes long.
+    pub fn render(&self, pixels: &mut [u8]) {
+        assert_eq!(pixels.len(), self.width * self.height * 3, "wrong number of bytes");
+
+        let glass_tint = self.settings.glass_tint;
+
+        self.pool.install(|| {
+            pixels
+                .par_chunks_mut(self.band_len * 3)
+                .zip(self.bands.par_iter())
+                .for_each(|(pixels, band)| {
+                    let band = band.lock();
+                    let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
+
+                    for (i, (pixel, &is_glass)) in pixels.as_chunks_mut().0.iter_mut().zip(&band.glass).enumerate() {
+                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass, glass_tint));
+                        *pixel = [red, green, blue];
+                    }
+                });
+        });
+    }
+
     /// Draws the light accumulated so far as `0x00RRGGBB` pixels, row by row from the top.
+    ///
+    /// This is the previous version of [`Simulation::render`], kept to compare their speed.
     ///
     /// # Panics
     ///
     /// Panics if `pixels` doesn't hold exactly `width * height` pixels.
-    pub fn render(&self, pixels: &mut [u32]) {
+    pub fn render_u32(&self, pixels: &mut [u32]) {
         assert_eq!(pixels.len(), self.width * self.height, "wrong number of pixels");
 
         let glass_tint = self.settings.glass_tint;
@@ -426,7 +455,7 @@ mod tests {
         ..DEFAULT_SETTINGS
     };
 
-    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<u32> {
+    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<[u8; 3]> {
         let size = Size {
             width: width.try_into().unwrap(),
             height: height.try_into().unwrap(),
@@ -435,21 +464,21 @@ mod tests {
         let mut simulation = Simulation::with_threads(size, threads.try_into().unwrap(), SETTINGS);
         simulation.advance(steps);
 
-        let mut pixels = vec![0; simulation.width() * simulation.height()];
-        simulation.render(&mut pixels);
+        let mut pixels = vec![[0; 3]; simulation.width() * simulation.height()];
+        simulation.render(pixels.as_flattened_mut());
         pixels
     }
 
     #[test]
     fn scene_is_centered() {
         let square = draw(SIDE, SIDE, 2, STEPS);
-        assert!(square.contains(&0x00FF_FFFF), "the light isn't visible");
+        assert!(square.contains(&[255; 3]), "the light isn't visible");
 
         for (width, height) in [(250, SIDE), (SIDE, 250), (101, SIDE)] {
             let left = (width - SIDE) / 2;
             let top = (height - SIDE) / 2;
 
-            let cropped: Vec<u32> = draw(width, height, 2, STEPS)
+            let cropped: Vec<[u8; 3]> = draw(width, height, 2, STEPS)
                 .chunks(width as usize)
                 .skip(top as usize)
                 .take(SIDE as usize)
