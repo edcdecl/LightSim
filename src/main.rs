@@ -1,5 +1,546 @@
 #![warn(clippy::pedantic)]
+#![expect(dead_code, reason = "parsed options aren't used until outputs are implemented")]
+
+use std::f64::consts::TAU;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, ValueEnum};
+
+const FORMATS: &str = "png, ppm, raw";
+
+/// Waves with shorter periods than this are too fast for the grid to carry.
+const MIN_LIGHT_PERIOD: f64 = 4.0;
+
+/// Waves grow without limit when anything is heavier than this.
+const MAX_MASS: f32 = 2.0;
+
+const CLEAR_MASS: f32 = 1.0;
+
+const OUTPUT_HELP: &str = "\
+Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
+
+Formats:
+  png  compression=none|fastest|fast|balanced|high (default: fast)
+  ppm  uncompressed, with a small header on each frame
+  raw  uncompressed 8-bit RGB with no headers
+
+Without a format, the target's extension decides, or ppm for stdout.
+
+Targets:
+  -                stdout
+  out/{:05}.png    one file per frame, numbered from 0 and padded to 5 digits
+  anything else    one file or pipe that every frame is written to
+
+{} is the frame number without padding, and {frame} and {frame:05} also work. Write {{ and }} for plain braces.";
+
+/// Simulates light as waves passing through a glass disc.
+#[derive(Debug, Parser)]
+struct Args {
+    /// Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET
+    #[arg(short, long = "output", value_name = "OUTPUT", required = true, long_help = OUTPUT_HELP)]
+    outputs: Vec<Output>,
+
+    /// Image size, in hundreds of pixels
+    #[arg(long, default_value = "8")]
+    scale: NonZeroUsize,
+
+    /// Number of frames to write
+    #[arg(long, default_value = "1500")]
+    frames: NonZeroU32,
+
+    /// Simulation steps per frame. Frame N shows the light after (N + 1) * BATCH steps
+    #[arg(long, default_value = "16")]
+    batch: NonZeroU32,
+
+    /// Simulation threads [default: one per physical core]
+    #[arg(long)]
+    threads: Option<NonZeroUsize>,
+
+    /// Number of steps the light stays on for
+    #[arg(long, default_value_t = 300)]
+    light_steps: u32,
+
+    /// Steps per cycle of the light's wave
+    #[arg(long, default_value_t = TAU / 0.8, value_parser = positive::<f64>)]
+    light_period: f64,
+
+    /// How much light each step adds to the image
+    #[arg(long, default_value_t = 0.0005, value_parser = positive::<f32>)]
+    exposure: f32,
+
+    /// Mass of the glass, where clear areas are 1. The further from 1, the more it bends light
+    #[arg(long, default_value_t = 0.75, value_parser = positive::<f32>)]
+    glass_mass: f32,
+
+    /// Brightness added inside the glass to make it visible, from 0 to 255
+    #[arg(long, default_value_t = 25.0, value_parser = parse_tint)]
+    glass_tint: f32,
+
+    /// Added to the mass for each color, so that glass bends them differently
+    #[arg(
+        long,
+        value_name = "RED,GREEN,BLUE",
+        default_value = "0.06,0,-0.06",
+        allow_hyphen_values = true,
+        value_parser = parse_color_shifts
+    )]
+    color_shifts: [f32; 3],
+}
+impl Args {
+    /// Checks the rules that involve more than one option.
+    fn validate(&self) -> Result<(), String> {
+        for (area, mass) in [("clear", CLEAR_MASS), ("glass", self.glass_mass)] {
+            for (color, shift) in ["red", "green", "blue"].into_iter().zip(self.color_shifts) {
+                let shifted = mass + shift;
+
+                if shifted <= 0.0 || shifted > MAX_MASS {
+                    return Err(format!(
+                        "the mass of {area} areas for {color} is {shifted}, but it must be above 0 and at most {MAX_MASS}"
+                    ));
+                }
+            }
+        }
+
+        if self.frames.checked_mul(self.batch).is_none() {
+            return Err(format!("--frames times --batch can't be more than {}", u32::MAX));
+        }
+
+        if self.outputs.iter().filter(|output| output.target == Target::Stdout).count() > 1 {
+            return Err("only one output can go to stdout".to_owned());
+        }
+
+        Ok(())
+    }
+}
+
+fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, String> {
+    text.parse()
+        .ok()
+        .filter(|&value: &T| value > T::default() && value.into().is_finite())
+        .ok_or_else(|| "must be a number above 0".to_owned())
+}
+
+fn parse_tint(text: &str) -> Result<f32, String> {
+    text.parse()
+        .ok()
+        .filter(|tint| (0.0..=255.0).contains(tint))
+        .ok_or_else(|| "must be a number from 0 to 255".to_owned())
+}
+
+fn parse_color_shifts(text: &str) -> Result<[f32; 3], String> {
+    text.split(',')
+        .map(|shift| shift.trim().parse().ok().filter(|shift: &f32| shift.is_finite()))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|shifts| shifts.try_into().ok())
+        .ok_or_else(|| "must be three numbers separated by commas".to_owned())
+}
+
+#[derive(Debug, PartialEq, thiserror::Error)]
+enum OutputError {
+    #[error("unknown format '{0}' (expected one of: {FORMATS})")]
+    UnknownFormat(String),
+
+    #[error("can't tell the format of '{0}' from its extension; put one of these and a colon in front: {FORMATS}")]
+    NoFormat(String),
+
+    #[error("{format} has no option '{key}'")]
+    UnknownOption { format: &'static str, key: String },
+
+    #[error("'{0}' should be KEY=VALUE")]
+    MalformedOption(String),
+
+    #[error("'{value}' isn't a valid value for {key}")]
+    InvalidValue { key: String, value: String },
+
+    #[error("the target is empty")]
+    EmptyTarget,
+
+    #[error("'{{{0}}}' isn't a valid placeholder (use {{}}, {{:05}}, {{frame}} or {{frame:05}})")]
+    InvalidPlaceholder(String),
+
+    #[error("unmatched brace in '{0}' (write {{{{ or }}}} for a plain brace)")]
+    UnmatchedBrace(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Output {
+    format: Format,
+    target: Target,
+}
+impl FromStr for Output {
+    type Err = OutputError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (format, target) = match split_format(text) {
+            Some((format, target)) => (Some(Format::parse(format)?), target),
+            None => (None, text),
+        };
+
+        let format = match format {
+            Some(format) => format,
+            None if target == "-" => Format::Ppm,
+            None => Path::new(target)
+                .extension()
+                .and_then(|extension| Format::from_name(extension.to_str()?))
+                .ok_or_else(|| OutputError::NoFormat(target.to_owned()))?,
+        };
+
+        Ok(Self {
+            format,
+            target: target.parse()?,
+        })
+    }
+}
+
+/// Splits off the format if there is one. Text before the first colon that can't be a format name is part of the
+/// path, and so is a single letter, because that's a Windows drive.
+fn split_format(text: &str) -> Option<(&str, &str)> {
+    let (format, target) = text.split_once(':')?;
+    let name = format.split(',').next()?;
+
+    (name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some((format, target))
+}
+
+/// No name can be a single letter, because `split_format` takes those as Windows drives.
+#[derive(Clone, Debug, PartialEq)]
+enum Format {
+    Png { compression: Compression },
+    Ppm,
+    Raw,
+}
+impl Format {
+    /// The format with default options.
+    fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png {
+                compression: Compression::Fast,
+            }),
+            "ppm" => Some(Self::Ppm),
+            "raw" => Some(Self::Raw),
+            _ => None,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Png { .. } => "png",
+            Self::Ppm => "ppm",
+            Self::Raw => "raw",
+        }
+    }
+
+    /// Parses `NAME[,KEY=VALUE]...`.
+    fn parse(text: &str) -> Result<Self, OutputError> {
+        let mut parts = text.split(',');
+        let name = parts.next().unwrap_or_default();
+        let mut format = Self::from_name(name).ok_or_else(|| OutputError::UnknownFormat(name.to_owned()))?;
+
+        for option in parts {
+            let (key, value) = option
+                .split_once('=')
+                .ok_or_else(|| OutputError::MalformedOption(option.to_owned()))?;
+
+            format.set_option(key, value)?;
+        }
+
+        Ok(format)
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), OutputError> {
+        match (&mut *self, key) {
+            (Self::Png { compression }, "compression") => {
+                *compression = Compression::from_str(value, true).map_err(|_| OutputError::InvalidValue {
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                })?;
+
+                Ok(())
+            }
+            _ => Err(OutputError::UnknownOption {
+                format: self.name(),
+                key: key.to_owned(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum Compression {
+    None,
+    Fastest,
+    Fast,
+    Balanced,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Stdout,
+
+    /// One file or pipe that every frame is written to.
+    Stream(PathBuf),
+
+    /// A separate file for each frame.
+    Files(PathTemplate),
+}
+impl FromStr for Target {
+    type Err = OutputError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "" => Err(OutputError::EmptyTarget),
+            "-" => Ok(Self::Stdout),
+            _ => {
+                let template: PathTemplate = text.parse()?;
+
+                Ok(match template.0.as_slice() {
+                    [PathPart::Text(path)] => Self::Stream(path.into()),
+                    _ => Self::Files(template),
+                })
+            }
+        }
+    }
+}
+
+/// A path with the frame number in it. Neighboring text is always joined into one part.
+#[derive(Clone, Debug, PartialEq)]
+struct PathTemplate(Vec<PathPart>);
+
+#[derive(Clone, Debug, PartialEq)]
+enum PathPart {
+    Text(String),
+
+    /// The frame number, padded with zeros to at least this many digits.
+    Frame { digits: u8 },
+}
+
+impl PathTemplate {
+    fn path(&self, frame: u32) -> PathBuf {
+        self.0
+            .iter()
+            .map(|part| match part {
+                PathPart::Text(text) => text.clone(),
+                PathPart::Frame { digits } => format!("{frame:0digits$}", digits = usize::from(*digits)),
+            })
+            .collect::<String>()
+            .into()
+    }
+}
+impl FromStr for PathTemplate {
+    type Err = OutputError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let unmatched = || OutputError::UnmatchedBrace(text.to_owned());
+
+        let mut parts = Vec::new();
+        let mut plain = String::new();
+        let mut rest = text;
+
+        while let Some(brace) = rest.find(['{', '}']) {
+            plain.push_str(&rest[..brace]);
+            rest = &rest[brace..];
+
+            if let Some(after) = rest.strip_prefix("{{") {
+                plain.push('{');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("}}") {
+                plain.push('}');
+                rest = after;
+            } else {
+                let (placeholder, after) = rest
+                    .strip_prefix('{')
+                    .and_then(|rest| rest.split_once('}'))
+                    .ok_or_else(unmatched)?;
+
+                if !plain.is_empty() {
+                    parts.push(PathPart::Text(std::mem::take(&mut plain)));
+                }
+
+                parts.push(PathPart::Frame {
+                    digits: parse_digits(placeholder)
+                        .ok_or_else(|| OutputError::InvalidPlaceholder(placeholder.to_owned()))?,
+                });
+
+                rest = after;
+            }
+        }
+
+        plain.push_str(rest);
+
+        if !plain.is_empty() {
+            parts.push(PathPart::Text(plain));
+        }
+
+        Ok(Self(parts))
+    }
+}
+
+/// Parses what's between the braces of a placeholder: an optional `frame`, then optionally `:0` and a digit count.
+fn parse_digits(placeholder: &str) -> Option<u8> {
+    let padding = placeholder.strip_prefix("frame").unwrap_or(placeholder);
+
+    if padding.is_empty() {
+        return Some(0);
+    }
+
+    let digits = padding.strip_prefix(":0")?;
+
+    digits.bytes().all(|byte| byte.is_ascii_digit()).then(|| digits.parse().ok())?
+}
 
 fn main() {
-    println!("Hello, world!");
+    let args = Args::parse();
+
+    if let Err(message) = args.validate() {
+        Args::command().error(ErrorKind::ValueValidation, message).exit();
+    }
+
+    if args.light_period < MIN_LIGHT_PERIOD {
+        eprintln!(
+            "warning: with a light period under {MIN_LIGHT_PERIOD} steps, the light will barely leave its source"
+        );
+    }
+
+    eprintln!("{args:#?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAST_PNG: Format = Format::Png {
+        compression: Compression::Fast,
+    };
+
+    fn parse(text: &str) -> Result<Output, OutputError> {
+        text.parse()
+    }
+
+    /// The format, and the path of frame 7.
+    fn files(text: &str) -> (Format, String) {
+        let output = parse(text).unwrap();
+        let Target::Files(template) = output.target else {
+            panic!("{text} isn't one file per frame");
+        };
+
+        (output.format, template.path(7).to_str().unwrap().to_owned())
+    }
+
+    fn stream(format: Format, path: &str) -> Output {
+        Output {
+            format,
+            target: Target::Stream(path.into()),
+        }
+    }
+
+    #[test]
+    fn arguments_are_consistent() {
+        Args::command().debug_assert();
+        Args::parse_from(["light-sim", "-o", "-"]).validate().unwrap();
+    }
+
+    #[test]
+    fn format_names() {
+        for name in FORMATS.split(", ") {
+            assert!(name.len() > 1, "{name} would be taken as a Windows drive");
+            assert_eq!(Format::from_name(name).unwrap().name(), name);
+        }
+    }
+
+    #[test]
+    fn format_comes_from_extension() {
+        assert_eq!(files("out/{:05}.png"), (FAST_PNG, "out/00007.png".to_owned()));
+        assert_eq!(files("out/{:05}.PPM"), (Format::Ppm, "out/00007.PPM".to_owned()));
+        assert_eq!(parse("video.raw"), Ok(stream(Format::Raw, "video.raw")));
+        assert_eq!(parse("/dev/null"), Err(OutputError::NoFormat("/dev/null".to_owned())));
+    }
+
+    #[test]
+    fn explicit_format_overrides_extension() {
+        assert_eq!(parse("png:image.ppm"), Ok(stream(FAST_PNG, "image.ppm")));
+        assert_eq!(parse("raw:/dev/null"), Ok(stream(Format::Raw, "/dev/null")));
+        assert_eq!(parse("pgn:out.png"), Err(OutputError::UnknownFormat("pgn".to_owned())));
+        assert_eq!(parse("./pgn:out.png"), Ok(stream(FAST_PNG, "./pgn:out.png")));
+    }
+
+    #[test]
+    fn stdout() {
+        for (text, format) in [("-", Format::Ppm), ("ppm:-", Format::Ppm), ("png:-", FAST_PNG)] {
+            assert_eq!(parse(text), Ok(Output { format, target: Target::Stdout }));
+        }
+    }
+
+    #[test]
+    fn windows_drives() {
+        assert_eq!(files(r"C:\out\{:05}.png"), (FAST_PNG, r"C:\out\00007.png".to_owned()));
+        assert_eq!(files(r"raw:C:\out\{:05}.png"), (Format::Raw, r"C:\out\00007.png".to_owned()));
+        assert_eq!(parse("c:image.png"), Ok(stream(FAST_PNG, "c:image.png")));
+    }
+
+    #[test]
+    fn format_options() {
+        let high = Format::Png {
+            compression: Compression::High,
+        };
+
+        assert_eq!(parse("png,compression=high:a"), Ok(stream(high, "a")));
+        assert!(matches!(parse("png,compression=11:a"), Err(OutputError::InvalidValue { .. })));
+        assert!(matches!(parse("png,compression:a"), Err(OutputError::MalformedOption(_))));
+        assert!(matches!(parse("png,size=2:a"), Err(OutputError::UnknownOption { .. })));
+        assert!(matches!(parse("ppm,compression=high:a"), Err(OutputError::UnknownOption { .. })));
+    }
+
+    #[test]
+    fn placeholders() {
+        for (text, path) in [
+            ("{}.png", "7.png"),
+            ("{frame}.png", "7.png"),
+            ("{frame:03}.png", "007.png"),
+            ("{{{}}}.png", "{7}.png"),
+            ("{}/{:02}.png", "7/07.png"),
+        ] {
+            assert_eq!(files(text).1, path);
+        }
+
+        assert_eq!(parse("{{a}}.png"), Ok(stream(FAST_PNG, "{a}.png")));
+
+        for text in ["{batch}.png", "{:5}.png", "{:0}.png", "{:0+5}.png", "{:0999}.png"] {
+            assert!(matches!(parse(text), Err(OutputError::InvalidPlaceholder(_))), "{text}");
+        }
+
+        for text in ["{.png", "}.png", "{:05.png"] {
+            assert!(matches!(parse(text), Err(OutputError::UnmatchedBrace(_))), "{text}");
+        }
+
+        assert_eq!(parse("png:"), Err(OutputError::EmptyTarget));
+    }
+
+    #[test]
+    fn rejected_settings() {
+        for arguments in [
+            vec!["--color-shifts", "-1,0,0"],
+            vec!["--glass-mass", "1.95"],
+            vec!["--frames", "4000000000"],
+            vec!["-o", "ppm:-"],
+        ] {
+            let args = Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments.clone())).unwrap();
+            assert!(args.validate().is_err(), "{arguments:?}");
+        }
+
+        for arguments in [
+            ["--scale", "0"],
+            ["--exposure", "nan"],
+            ["--light-period", "inf"],
+            ["--glass-tint", "256"],
+            ["--color-shifts", "1,2"],
+        ] {
+            assert!(
+                Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments)).is_err(),
+                "{arguments:?}"
+            );
+        }
+    }
 }
