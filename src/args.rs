@@ -2,14 +2,14 @@
 
 #![expect(dead_code, reason = "parsed options aren't used until outputs are implemented")]
 
-use std::f64::consts::TAU;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, ValueEnum};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings};
 
 const FORMATS: &str = "png, ppm, raw, progress";
 
@@ -18,8 +18,6 @@ const MIN_LIGHT_PERIOD: f64 = 4.0;
 
 /// Waves grow without limit when anything is heavier than this.
 const MAX_MASS: f32 = 2.0;
-
-const CLEAR_MASS: f32 = 1.0;
 
 const OUTPUT_HELP: &str = "\
 Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
@@ -62,13 +60,13 @@ pub struct Args {
     #[arg(short, long = "output", value_name = "OUTPUT", required = true, long_help = OUTPUT_HELP)]
     pub outputs: Vec<Output>,
 
-    /// Image size, in hundreds of pixels
-    #[arg(long, default_value = "8")]
-    pub scale: NonZeroUsize,
+    /// Width and height of the image in pixels
+    #[arg(long, default_value = "800")]
+    pub size: NonZeroU32,
 
     /// Number of frames to write
     #[arg(long, default_value = "1500")]
-    pub frames: NonZeroU32,
+    pub frames: NonZeroU64,
 
     /// Simulation steps per frame. Frame N shows the light after (N + 1) * BATCH steps
     #[arg(long, default_value = "16")]
@@ -79,23 +77,23 @@ pub struct Args {
     pub threads: Option<NonZeroUsize>,
 
     /// Number of steps the light stays on for
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = DEFAULT_SETTINGS.light_steps)]
     pub light_steps: u32,
 
     /// Steps per cycle of the light's wave
-    #[arg(long, default_value_t = TAU / 0.8, value_parser = positive::<f64>)]
+    #[arg(long, default_value_t = DEFAULT_SETTINGS.light_period, value_parser = positive::<f64>)]
     pub light_period: f64,
 
     /// How much light each step adds to the image
-    #[arg(long, default_value_t = 0.0005, value_parser = positive::<f32>)]
+    #[arg(long, default_value_t = DEFAULT_SETTINGS.exposure, value_parser = positive::<f32>)]
     pub exposure: f32,
 
     /// Mass of the glass, where clear areas are 1. The further from 1, the more it bends light
-    #[arg(long, default_value_t = 0.75, value_parser = positive::<f32>)]
+    #[arg(long, default_value_t = DEFAULT_SETTINGS.glass_mass, value_parser = positive::<f32>)]
     pub glass_mass: f32,
 
     /// Brightness added inside the glass to make it visible, from 0 to 255
-    #[arg(long, default_value_t = 25.0, value_parser = parse_tint)]
+    #[arg(long, default_value_t = DEFAULT_SETTINGS.glass_tint, value_parser = parse_tint)]
     pub glass_tint: f32,
 
     /// Added to the mass for each color, so that glass bends them differently
@@ -109,52 +107,84 @@ pub struct Args {
     pub color_shifts: [f32; 3],
 }
 impl Args {
+    pub fn as_settings(&self) -> Settings {
+        Settings {
+            light_steps: self.light_steps,
+            light_period: self.light_period,
+            exposure: self.exposure,
+            glass_mass: self.glass_mass,
+            glass_tint: self.glass_tint,
+            color_shifts: self.color_shifts,
+        }
+    }
+
     /// Checks the rules that involve more than one option.
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), ArgsError> {
         for (area, mass) in [("clear", CLEAR_MASS), ("glass", self.glass_mass)] {
             for (color, shift) in ["red", "green", "blue"].into_iter().zip(self.color_shifts) {
                 let shifted = mass + shift;
 
                 if shifted <= 0.0 || shifted > MAX_MASS {
-                    return Err(format!(
-                        "the mass of {area} areas for {color} is {shifted}, but it must be above 0 and at most {MAX_MASS}"
-                    ));
+                    return Err(ArgsError::InvalidMass { area, color, mass: shifted, });
                 }
             }
         }
 
-        if self.frames.checked_mul(self.batch).is_none() {
-            return Err(format!("--frames times --batch can't be more than {}", u32::MAX));
-        }
-
         if self.outputs.iter().filter(|output| output.target == Target::Stdout).count() > 1 {
-            return Err("only one output can go to stdout".to_owned());
+            return Err(ArgsError::MultipleStdout);
         }
 
         Ok(())
     }
 }
 
-fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, String> {
+/// Options that don't work together.
+#[derive(Debug, PartialEq, thiserror::Error)]
+enum ArgsError {
+    #[error("the mass of {area} areas for {color} is {mass}, but it must be above 0 and at most {MAX_MASS}")]
+    InvalidMass {
+        area: &'static str,
+        color: &'static str,
+        mass: f32,
+    },
+
+    #[error("only one output can go to stdout")]
+    MultipleStdout,
+}
+
+/// An option's value that isn't allowed.
+#[derive(Debug, PartialEq, thiserror::Error)]
+enum ValueError {
+    #[error("must be a number above 0")]
+    NotPositive,
+
+    #[error("must be a number from 0 to 255")]
+    InvalidTint,
+
+    #[error("must be three numbers separated by commas")]
+    InvalidColorShifts,
+}
+
+fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, ValueError> {
     text.parse()
         .ok()
         .filter(|&value: &T| value > T::default() && value.into().is_finite())
-        .ok_or_else(|| "must be a number above 0".to_owned())
+        .ok_or(ValueError::NotPositive)
 }
 
-fn parse_tint(text: &str) -> Result<f32, String> {
+fn parse_tint(text: &str) -> Result<f32, ValueError> {
     text.parse()
         .ok()
         .filter(|tint| (0.0..=255.0).contains(tint))
-        .ok_or_else(|| "must be a number from 0 to 255".to_owned())
+        .ok_or(ValueError::InvalidTint)
 }
 
-fn parse_color_shifts(text: &str) -> Result<[f32; 3], String> {
+fn parse_color_shifts(text: &str) -> Result<[f32; 3], ValueError> {
     text.split(',')
         .map(|shift| shift.trim().parse().ok().filter(|shift: &f32| shift.is_finite()))
         .collect::<Option<Vec<_>>>()
         .and_then(|shifts| shifts.try_into().ok())
-        .ok_or_else(|| "must be three numbers separated by commas".to_owned())
+        .ok_or(ValueError::InvalidColorShifts)
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -372,7 +402,7 @@ pub enum PathPart {
 }
 
 impl PathTemplate {
-    pub fn path(&self, frame: u32, time: Duration) -> PathBuf {
+    pub fn path(&self, frame: u64, time: Duration) -> PathBuf {
         let pad = |number: u128, digits: u8| format!("{number:0digits$}", digits = usize::from(digits));
 
         self.0
@@ -461,8 +491,8 @@ fn parse_placeholder(text: &str) -> Option<PathPart> {
 pub fn parse() -> Args {
     let args = Args::parse();
 
-    if let Err(message) = args.validate() {
-        Args::command().error(ErrorKind::ValueValidation, message).exit();
+    if let Err(error) = args.validate() {
+        Args::command().error(ErrorKind::ValueValidation, error).exit();
     }
 
     if args.light_period < MIN_LIGHT_PERIOD {
@@ -503,10 +533,20 @@ mod tests {
         }
     }
 
+    /// This looks like it compares the defaults with themselves, but each check can fail:
+    /// - clap only finds mistakes in the option definitions, such as two sharing a name, when the program runs.
+    /// - The default settings have to pass our own validation.
+    /// - The default for `--color-shifts` is written separately as text, so it can drift from `DEFAULT_SETTINGS`.
+    ///   `as_settings` could also mix up fields, since several have the same type.
     #[test]
     fn arguments_are_consistent() {
         Args::command().debug_assert();
-        Args::parse_from(["light-sim", "-o", "-"]).validate().unwrap();
+
+        let args = Args::parse_from(["light-sim", "-o", "-"]);
+
+        args.validate().unwrap();
+
+        assert_eq!(args.as_settings(), DEFAULT_SETTINGS);
     }
 
     #[test]
@@ -615,7 +655,6 @@ mod tests {
         for arguments in [
             vec!["--color-shifts", "-1,0,0"],
             vec!["--glass-mass", "1.95"],
-            vec!["--frames", "4000000000"],
             vec!["-o", "ppm:-"],
         ] {
             let args = Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments.clone())).unwrap();
@@ -623,7 +662,7 @@ mod tests {
         }
 
         for arguments in [
-            ["--scale", "0"],
+            ["--size", "0"],
             ["--exposure", "nan"],
             ["--light-period", "inf"],
             ["--glass-tint", "256"],

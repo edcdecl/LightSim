@@ -1,35 +1,66 @@
 #![warn(clippy::pedantic)]
 
-use std::num::NonZeroUsize;
+use std::f64::consts::TAU;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
 
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use spin::{Barrier, Mutex, RwLock};
 
-/// Grid width in pixels for each unit of scale.
-const PIXELS_PER_SCALE: usize = 100;
-
-/// The light source is driven for this many steps, then switched off.
-const LIGHT_STEPS: u32 = 300;
-const LIGHT_RADIANS_PER_STEP: f64 = 0.8;
 const LIGHT_AMPLITUDE: f32 = 12.0;
 
-/// How much each step's wave height adds to the exposed image.
-const EXPOSURE: f32 = 0.0005;
+/// Mass outside the glass, before the color shift.
+pub const CLEAR_MASS: f32 = 1.0;
 
-const CLEAR_MASS: f32 = 1.0;
-const GLASS_MASS: f32 = 0.75;
+/// What to simulate and how to draw it.
+///
+/// Waves grow without limit if [`CLEAR_MASS`] or `glass_mass` is more than 2 with any of the color shifts added.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// The light source is driven for this many steps, then switched off.
+    pub light_steps: u32,
 
-/// Added to the mass for red, green and blue, so that glass bends each color differently.
-const COLOR_SHIFTS: [f32; 3] = [0.06, 0.0, -0.06];
+    /// Steps per cycle of the light's wave.
+    pub light_period: f64,
 
-/// Added to every color inside the glass to make it visible.
-const GLASS_TINT: f32 = 25.0;
+    /// How much each step's wave height adds to the exposed image.
+    pub exposure: f32,
 
-fn move_waves(height: &mut [f32], accumulated_light: &mut [f32], velocity: &[f32]) {
+    /// Mass inside the glass, before the color shift.
+    pub glass_mass: f32,
+
+    /// Added to every color inside the glass to make it visible, from 0 to 255.
+    pub glass_tint: f32,
+
+    /// Added to the mass for red, green and blue, so that glass bends each color differently.
+    pub color_shifts: [f32; 3],
+}
+impl Settings {
+    /// The same as [`Settings::default`], but usable in constants.
+    #[must_use]
+    pub const fn const_default() -> Self {
+        Self {
+            light_steps: 300,
+            light_period: TAU / 0.8,
+            exposure: 0.0005,
+            glass_mass: 0.75,
+            glass_tint: 25.0,
+            color_shifts: [0.06, 0.0, -0.06],
+        }
+    }
+}
+impl Default for Settings {
+    fn default() -> Self {
+        DEFAULT_SETTINGS
+    }
+}
+
+pub const DEFAULT_SETTINGS: Settings = Settings::const_default();
+
+fn move_waves(height: &mut [f32], accumulated_light: &mut [f32], velocity: &[f32], exposure: f32) {
     for ((height, light), velocity) in height.iter_mut().zip(accumulated_light).zip(velocity) {
         *height += velocity;
-        *light += height.abs() * EXPOSURE;
+        *light += height.abs() * exposure;
     }
 }
 
@@ -52,11 +83,11 @@ fn accelerate_waves(velocity: &mut [f32], mass: &[f32], padded_height: &[f32], w
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn color_value(accumulated_light: f32, is_glass: bool) -> u8 {
+fn color_value(accumulated_light: f32, is_glass: bool, glass_tint: f32) -> u8 {
     let value = accumulated_light.min(1.0).powi(2) * 255.0;
 
     let value = if is_glass {
-        (value + GLASS_TINT).min(255.0)
+        (value + glass_tint).min(255.0)
     } else {
         value
     };
@@ -74,7 +105,7 @@ struct Channel {
     mass: Box<[f32]>,
 }
 impl Channel {
-    fn new(width: usize, glass: &[bool], color_shift: f32) -> Self {
+    fn new(width: usize, glass: &[bool], glass_mass: f32, color_shift: f32) -> Self {
         let pixel_count = glass.len();
         Self {
             padded_height: vec![0.0; pixel_count + 2 * width].into(),
@@ -82,18 +113,19 @@ impl Channel {
             accumulated_light: vec![0.0; pixel_count].into(),
             mass: glass
                 .iter()
-                .map(|&is_glass| if is_glass { GLASS_MASS } else { CLEAR_MASS } + color_shift)
+                .map(|&is_glass| if is_glass { glass_mass } else { CLEAR_MASS } + color_shift)
                 .collect(),
         }
     }
 
-    fn move_waves(&mut self, width: usize) {
+    fn move_waves(&mut self, width: usize, exposure: f32) {
         let len = self.velocity.len();
 
         move_waves(
             &mut self.padded_height[width..width + len],
             &mut self.accumulated_light,
             &self.velocity,
+            exposure,
         );
     }
 
@@ -129,6 +161,8 @@ impl Edges {
 }
 
 pub struct Simulation {
+    settings: Settings,
+
     width: usize,
 
     /// Pixels in each band, except that the last one can be shorter.
@@ -143,20 +177,19 @@ pub struct Simulation {
 
     pool: ThreadPool,
 
-    steps: u32,
+    steps: u64,
 }
 impl Simulation {
-    /// Creates a simulation on a square grid, 100 pixels wide for each unit of `scale`. Uses one thread for each
-    /// physical core.
+    /// Creates a simulation on a square grid, `size` pixels wide. Uses one thread for each physical core.
     ///
     /// # Panics
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn new(scale: NonZeroUsize) -> Self {
+    pub fn new(size: NonZeroU32, settings: Settings) -> Self {
         let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
 
-        Self::with_threads(scale, threads)
+        Self::with_threads(size, threads, settings)
     }
 
     /// Like [`Simulation::new`], but with at most this many threads. The result is the same for any number.
@@ -167,8 +200,8 @@ impl Simulation {
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn with_threads(scale: NonZeroUsize, threads: NonZeroUsize) -> Self {
-        let width = scale.get() * PIXELS_PER_SCALE;
+    pub fn with_threads(size: NonZeroU32, threads: NonZeroUsize, settings: Settings) -> Self {
+        let width = size.get() as usize;
         let radius = width / 4;
 
         let glass: Vec<bool> = (0..width * width)
@@ -205,7 +238,9 @@ impl Simulation {
 
                 Mutex::new(Band {
                     glass: glass.into(),
-                    channels: COLOR_SHIFTS.map(|shift| Channel::new(width, glass, shift)),
+                    channels: settings
+                        .color_shifts
+                        .map(|shift| Channel::new(width, glass, settings.glass_mass, shift)),
                     light,
                 })
             })
@@ -222,6 +257,7 @@ impl Simulation {
             .expect("failed to start simulation threads");
 
         Self {
+            settings,
             width,
             band_len,
             bands,
@@ -239,7 +275,7 @@ impl Simulation {
 
     /// Number of steps simulated so far.
     #[must_use]
-    pub fn steps(&self) -> u32 {
+    pub fn steps(&self) -> u64 {
         self.steps
     }
 
@@ -251,26 +287,25 @@ impl Simulation {
         self.pool
             .broadcast(|context| self.advance_band(context.index(), steps, &barrier));
 
-        self.steps += steps;
+        self.steps += u64::from(steps);
     }
 
     /// Advances one band, in lockstep with the threads advancing the others.
     fn advance_band(&self, index: usize, steps: u32, barrier: &Barrier) {
         let width = self.width;
+        let settings = self.settings;
 
         let mut band = self.bands[index].lock();
-        let Band {
-            channels, light, ..
-        } = &mut *band;
+        let Band { channels, light, .. } = &mut *band;
 
-        for step in self.steps..self.steps + steps {
+        for step in self.steps..self.steps + u64::from(steps) {
             let edge_set = usize::from(step % 2 == 1);
 
             if let Some(light) = light
-                && step < LIGHT_STEPS
+                && step < u64::from(settings.light_steps)
             {
-                #[allow(clippy::cast_possible_truncation)]
-                let light_height = (f64::from(step) * LIGHT_RADIANS_PER_STEP).sin() as f32 * LIGHT_AMPLITUDE;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                let light_height = (step as f64 * TAU / settings.light_period).sin() as f32 * LIGHT_AMPLITUDE;
 
                 for channel in &mut *channels {
                     channel.padded_height[light.clone()].fill(light_height);
@@ -281,7 +316,7 @@ impl Simulation {
                 let mut edges = self.edges[index][edge_set].write();
 
                 for (color, channel) in channels.iter_mut().enumerate() {
-                    channel.move_waves(width);
+                    channel.move_waves(width, settings.exposure);
 
                     let height = &channel.padded_height;
                     let last_row = height.len() - 2 * width;
@@ -324,6 +359,8 @@ impl Simulation {
     pub fn render(&self, pixels: &mut [u32]) {
         assert_eq!(pixels.len(), self.width * self.width, "wrong number of pixels");
 
+        let glass_tint = self.settings.glass_tint;
+
         self.pool.install(|| {
             pixels
                 .par_chunks_mut(self.band_len)
@@ -333,7 +370,7 @@ impl Simulation {
                     let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
 
                     for (i, (pixel, &is_glass)) in pixels.iter_mut().zip(&band.glass).enumerate() {
-                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass));
+                        let [red, green, blue] = [red[i], green[i], blue[i]].map(|light| color_value(light, is_glass, glass_tint));
                         *pixel = u32::from_be_bytes([0, red, green, blue]);
                     }
                 });
