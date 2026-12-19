@@ -27,8 +27,8 @@ pub struct Frame {
 }
 impl Drop for Frame {
     fn drop(&mut self) {
-        self.pool.free.lock().push(mem::take(&mut self.pixels));
-        self.pool.returned.notify_one();
+        self.pool.state.lock().free.push(mem::take(&mut self.pixels));
+        self.pool.changed.notify_one();
     }
 }
 
@@ -60,41 +60,71 @@ impl Deref for FrameRef {
 }
 
 struct Pool {
-    /// The most recently returned buffer is last, and gets used first because it's the most likely to be in the cache.
-    free: Mutex<Vec<Box<[u8]>>>,
+    state: Mutex<State>,
 
-    returned: Condvar,
+    /// Notified when a buffer is returned or the pool is stopped.
+    changed: Condvar,
 }
 
+struct State {
+    /// The most recently returned buffer is last, and gets used first because it's the most likely to be in the cache.
+    free: Vec<Box<[u8]>>,
+
+    stopped: bool,
+}
+
+/// The pool was stopped, so no more frames should be drawn.
+#[derive(Debug, PartialEq, thiserror::Error)]
+#[error("the frame pool was stopped")]
+pub struct Stopped;
+
 /// A fixed number of pixel buffers. This limits how far the simulation can get ahead of the slowest output.
+#[derive(Clone)]
 pub struct PoolRef(Arc<Pool>);
 impl PoolRef {
     /// Creates `count` buffers of `len` bytes each.
     pub fn new(count: usize, len: usize) -> Self {
         Self(Arc::new(Pool {
-            free: Mutex::new(vec![vec![0; len].into(); count]),
-            returned: Condvar::new(),
+            state: Mutex::new(State {
+                free: vec![vec![0; len].into(); count],
+                stopped: false,
+            }),
+
+            changed: Condvar::new(),
         }))
     }
 
     /// Takes a buffer to draw a frame in, sleeping until one is returned if they're all in use. It still has the pixels
     /// of an older frame in it.
-    pub fn take(&self) -> FrameMut {
-        let mut free = self.0.free.lock();
+    ///
+    /// Once the pool is stopped, this always fails, even if there are free buffers.
+    pub fn take(&self) -> Result<FrameMut, Stopped> {
+        let mut state = self.0.state.lock();
 
         let pixels = loop {
-            match free.pop() {
+            if state.stopped {
+                return Err(Stopped);
+            }
+
+            match state.free.pop() {
                 Some(pixels) => break pixels,
-                None => self.0.returned.wait(&mut free),
+                None => self.0.changed.wait(&mut state),
             }
         };
 
-        FrameMut(UniqueArc::new(Frame {
+        Ok(FrameMut(UniqueArc::new(Frame {
             index: 0,
             time: Duration::ZERO,
             pixels,
             pool: Arc::clone(&self.0),
-        }))
+        })))
+    }
+
+    /// Makes every [`PoolRef::take`] fail from now on, including ones that are already waiting. Frames that have been
+    /// taken aren't affected.
+    pub fn stop(&self) {
+        self.0.state.lock().stopped = true;
+        self.0.changed.notify_all();
     }
 }
 
@@ -106,14 +136,14 @@ mod tests {
     use super::*;
 
     fn free(pool_ref: &PoolRef) -> usize {
-        pool_ref.0.free.lock().len()
+        pool_ref.0.state.lock().free.len()
     }
 
     #[test]
     fn buffer_returns_after_the_last_reference() {
         let pool_ref = PoolRef::new(2, 3);
 
-        let mut frame = pool_ref.take();
+        let mut frame = pool_ref.take().unwrap();
         frame.pixels_mut().copy_from_slice(&[1, 2, 3]);
 
         let frame_ref = frame.share(7, Duration::from_millis(5));
@@ -133,31 +163,31 @@ mod tests {
     fn unfinished_frame_returns_its_buffer() {
         let pool_ref = PoolRef::new(1, 3);
 
-        drop(pool_ref.take());
+        drop(pool_ref.take().unwrap());
         assert_eq!(free(&pool_ref), 1);
     }
 
     #[test]
     fn last_returned_buffer_is_used_first() {
         let pool_ref = PoolRef::new(3, 1);
-        let frames = [pool_ref.take(), pool_ref.take(), pool_ref.take()];
+        let frames = [pool_ref.take().unwrap(), pool_ref.take().unwrap(), pool_ref.take().unwrap()];
 
         for (value, mut frame) in (1..).zip(frames) {
             frame.pixels_mut()[0] = value;
         }
 
-        assert_eq!(pool_ref.take().pixels_mut(), [3]);
+        assert_eq!(pool_ref.take().unwrap().pixels_mut(), [3]);
     }
 
     #[test]
     fn take_waits_for_a_buffer() {
         let pool_ref = PoolRef::new(1, 1);
-        let frame_ref = pool_ref.take().share(0, Duration::ZERO);
+        let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
         let (sender, receiver) = mpsc::channel();
 
         thread::scope(|scope| {
             scope.spawn(|| {
-                let _frame = pool_ref.take();
+                let _frame = pool_ref.take().unwrap();
                 sender.send(()).unwrap();
             });
 
@@ -172,9 +202,44 @@ mod tests {
     }
 
     #[test]
+    fn stopping_wakes_a_waiting_take() {
+        let pool_ref = PoolRef::new(1, 1);
+        let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
+        let (sender, receiver) = mpsc::channel();
+
+        // not scoped, so that a take that never wakes up fails the test instead of hanging it
+        thread::spawn({
+            let pool_ref = pool_ref.clone();
+            move || sender.send(pool_ref.take().err())
+        });
+
+        assert!(
+            receiver.recv_timeout(Duration::from_millis(50)).is_err(),
+            "there was no buffer to take"
+        );
+
+        pool_ref.stop();
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(Some(Stopped)));
+
+        // the frame that was already taken still works
+        assert_eq!(*frame_ref.pixels, [0]);
+        drop(frame_ref);
+        assert_eq!(free(&pool_ref), 1);
+    }
+
+    #[test]
+    fn stopped_pool_has_no_frames_even_with_free_buffers() {
+        let pool_ref = PoolRef::new(2, 1);
+
+        pool_ref.stop();
+        assert_eq!(free(&pool_ref), 2);
+        assert_eq!(pool_ref.take().err(), Some(Stopped));
+    }
+
+    #[test]
     fn frames_can_outlive_the_pool() {
         let pool_ref = PoolRef::new(1, 1);
-        let frame_ref = pool_ref.take().share(0, Duration::ZERO);
+        let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
 
         drop(pool_ref);
         assert_eq!(*frame_ref.pixels, [0]);
