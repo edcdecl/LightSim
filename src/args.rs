@@ -35,12 +35,25 @@ Without a format, the target's extension decides, or ppm for stdout.
 
 Targets:
   -                stdout
-  out/{:05}.png    one file per frame, numbered from 0 and padded to 5 digits
+  out/{:05}.png    one file per frame (see below)
   anything else    one file or pipe that every frame is written to
 
-{} is the frame number without padding, and {frame} and {frame:05} also work. {time} or {time:08} is when the frame \
-was drawn, in milliseconds since the start, and has to be used along with the frame number. Write {{ and }} for plain \
-braces.";
+File names:
+  To write each frame to its own file, put the frame number in the path. These are replaced for every frame:
+
+  {} or {frame}    frame number, starting from 0
+  {time}           milliseconds from the start of the program to when the frame was drawn. Needs the frame number
+                   in the path too, because frames can have the same time
+  {{ and }}        plain { and }
+
+  Add :0 and a number of digits to pad with zeros, as in {:05}, {frame:05} or {time:08}.
+
+Examples:
+  -o out/{:05}.png                       out/00042.png
+  -o out/{frame:05}_{time:08}.png        out/00042_00000107.png
+  -o png,compression=high:out/{}.png     out/42.png, compressed as much as possible
+  -o ppm:-                               every frame to stdout, for piping into other programs
+  -o progress:/dev/stderr                progress in the terminal";
 
 /// Simulates light as waves passing through a glass disc.
 #[derive(Debug, Parser)]
