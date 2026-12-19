@@ -3,7 +3,10 @@ project(LightSim CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 
-add_executable(LightSim WIN32 main.cpp render.cpp)
+add_executable(LightSim WIN32
+        src/main.cpp
+        src/render.cpp
+)
 
 target_compile_options(LightSim PRIVATE -Wall -Wextra -Wpedantic -march=native
         -ffinite-math-only
