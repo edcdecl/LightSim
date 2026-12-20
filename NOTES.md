@@ -1,0 +1,253 @@
+# Notes
+
+What was learned while working on this, so that nobody has to find it out twice. Plans are in `ROADMAP.md`, and how to use the
+program is in `README.md`.
+
+## The simulation
+
+### The rule
+
+Every pixel has a height and a velocity, for each color. One step does this:
+
+```
+height   += velocity
+light    += |height| * exposure
+velocity += (average of the 4 neighbors - height) * mass
+velocity *= 1 - absorption                                  only where something absorbs
+```
+
+The light source is a set of pixels whose height is overwritten with a sine wave before each step, for the first
+`light_steps` steps. Colors never affect each other, and only differ in their mass (`color_shifts`) and absorption.
+
+### Physics that was worked out
+
+- **Stability:** waves grow without limit if a mass is above 2, including the color shift. That's why it's checked.
+- **How waves travel:** with `w = 2π / light_period`, waves follow `4 sin²(w/2) = mass * (1 - (cos kx + cos ky) / 2)`.
+  - Going straight along an axis, waves only exist if `mass >= 4 sin²(w/2)`. At the default period of 7.85 steps, that's
+    about 0.61. Below that, light mostly bounces off. `--glass-mass 0.5` looks broken for that reason, and is fine with
+    `--light-period 16`.
+  - Below a period of about 4 steps, light barely leaves its source.
+  - Waves are about 3.5 pixels long at the default period. Single points shine in a square pattern then, and slanted lines
+    scatter. Both look good from a period of about 16 to 24.
+- **Real glass** (refractive index 1.5) has a mass of about 1 / 1.5² = 0.44, and needs a long period.
+- **Absorption of 1 is a perfect mirror**, not black, because the height can never change from 0. Black needs a small number
+  like 0.1, so that waves get in and fade out.
+- **Amplitude and exposure do the same thing**, because everything is linear until it's drawn. That's why there's only
+  `--exposure`.
+- At most one pixel per step is how far anything can travel. Tests use this to know that nothing has reached an edge yet.
+
+### Where it came from
+
+- The C++ version is on the `cxx` branch and tagged `v1.1`. `v1` and `v1.0.1` are older.
+- It had red and blue swapped: `RGB()` and bitmaps use opposite byte orders. The Rust version keeps the colors that were
+  *seen*, so `color_shifts` are in the opposite order of `COLOR_SHIFT`.
+- The disc is one pixel right of the center, and the light is a sixth of the square plus one pixel long. Both are only there to
+  match the C++ version.
+- Compared with C++ over 60 frames at 800x800, 505 of 153.6 million bytes differ, each by 1. That was the normal result of
+  every comparison, so more than that means a mistake.
+
+### `tests/reference.png`
+
+It's drawn by the **original** C++ code with DirectXMath, at 200x200 after 464 steps, so it's independent of the Rust code. To
+make another one, the old `render.cpp` and `render.hpp` (from before DirectXMath was replaced) were compiled together with a
+small `main` that creates `Renderer(nullptr, 2)`, calls `Calculate()` 16 times and `Render()` once per frame, and ends with
+`ExitProcess(0)`. It writes `out/s02/t00028.bmp`.
+
+- Compiler: llvm-mingw. Mingw's own `directxmath.h` is only a stub, so the real one from
+  `github.com/microsoft/DirectXMath` is needed.
+- `omp_llvm.h`, `Windows.h` and `DirectXMath.h` need one-line files that include the real headers.
+- It runs without a window under Wine. `libomp.dll` has to be next to the program.
+
+## How the program is built
+
+```
+main.rs          the loop: take a buffer, advance, render, send
+args.rs          command line. parse() returns the options and the Scene
+object_spec.rs   --object
+status.rs        --status lines, printed by the main loop
+output/          everything that writes images. Uses nothing from the simulation except Size
+simulation/      the library
+```
+
+### Simulation
+
+- The grid is split into **bands** of rows, one per thread. Each band owns its memory, so there's no `unsafe`.
+- Each band has **padding**: copies of the rows around it. It runs several steps (a **pass**) before it needs new copies.
+  The outdated part of the padding grows by one row per step, so the padding has as many rows as a pass has steps.
+- `PassScheduler` decides the order of rows in a pass: each step follows two rows behind the one before it. This is the tricky
+  part, and it has its own test, which follows the order and checks that everything needed is ready. Change it only together
+  with that test.
+- Before each pass, a band copies its edge rows into one of **two sets** of `Edges` and waits at the barrier. Then it reads its
+  neighbors' copies. With two sets, nobody writes one that's still being read, so one barrier per pass is enough.
+- The padding can't have more rows than the smallest band, because only direct neighbors are copied.
+- `rayon` only starts the threads: `broadcast` wakes them once per `advance()`. The barrier spins, so one `advance(16)` is
+  faster than 16 times `advance(1)`, and more threads than cores are very slow.
+- Shapes are turned into pixels once, at the start. Their number and complexity don't matter for speed.
+
+### Outputs
+
+```
+main loop ──> FrameRef ──> encoder threads ──> ImageRef, in order ──> one thread per output
+    ^                                                                        │
+    └───────────── buffers go back when the last reference is dropped ───────┘
+```
+
+- **The frame pool is the only place where the simulation waits.** There are 6 buffers. Everything after it has queues that are
+  big enough for every frame that can exist, so a full queue is a bug and `unreachable!()`.
+- **The frame pool is also how everything stops.** Every thread stops the pool when it ends, for whatever reason, even a panic.
+  Then `take()` fails and the main loop ends. Ctrl-C does the same. There's no other "please stop" flag.
+- `EncodedImage` holds on to its frame, so waiting images count as used buffers.
+- Outputs with equal formats, including options, share an `OutputGroup`, and nothing is encoded twice.
+- Images of a group are delivered in order. This can't deadlock because jobs are *taken* in order: a thread only waits for images
+  that others are already working on. That's also why work stealing would be wrong here.
+- If a job is dropped without finishing, its `Drop` lets go of everything that waits for it.
+- `ppm` and `raw` skip the encoder and write straight from the frame's pixels.
+- `OpenStream` is the only place that opens, writes, counts bytes, and turns a closed pipe into `Error::Closed`.
+- A `tar` is written with headers from the `tar` crate, but without its `Builder`, which copies in 8 KB pieces, wants to own the
+  output, and writes the end marker when it's dropped.
+
+### What users can rely on
+
+- Exit codes: 0 if all frames were written, 1 for errors, 2 for mistakes on the command line, 130 after Ctrl-C, and 141 if a
+  reader closed the pipe. A real error wins over the others.
+- A closed pipe always prints a line, because closing `ffplay` and `zstd` failing look the same from here.
+- Names and paths are used exactly as they're given. Only defaults get an extension added.
+- In `-o`, a single letter before `:` is always a Windows drive, so no format can have a name with one letter. Colons inside
+  braces don't count.
+- Options that take a value after `=` only, like `--status`, can't swallow the next option.
+- Missing folders are an error, and existing files are replaced.
+
+## Checking changes
+
+```sh
+cargo clippy --all-targets
+cargo test
+cargo test --test reference       # not part of cargo test, because it has test = false
+```
+
+**The quickest check that nothing changed** is a checksum. It takes a second and covers the simulation, drawing and encoding:
+
+```sh
+light-sim --frames 60 -o png:- | sha256sum      # starts with 4d18d43fec3ab710
+```
+
+Write down the new one whenever the default picture is supposed to change, which `--wrap-sides` will do.
+
+**For changes to `advance()`**, build a small program that depends on the old and the new library, and compare every pixel. Two
+crates can't have the same name *and* version, so give the old copy another name. These cases have found mistakes, or would have:
+
+- all heights from 1 to 40 and a few larger ones, with widths of 1, 2, 7, 33 and 64
+- 1, 2, 3, 5, 8 and 13 threads, so also more threads than rows
+- uneven batches, like 1, 2, 0, 3, 7, 8, 9, 16, 15, 17, 40, that go past the step where the light turns off
+
+**To find out if a test is any good**, break a copy of the code on purpose and see if the test fails. That was done for the
+reference test (glass mass 0.751 instead of 0.75) and for `PassScheduler`.
+
+**For tests with threads**, run the test program itself 40 to 60 times in a loop. Use `recv_timeout` and threads that aren't
+scoped, so that a deadlock fails the test instead of hanging it.
+
+**For pipes and signals**, a short Python script works best: start the program, read `--status=0` lines from stderr until a
+certain frame, then send the signal or close the pipe. That needs no guessing with `sleep`. Cases worth trying: nobody reads, the
+reader leaves early, `/dev/full`, a missing folder, Ctrl-C once and twice, and stderr itself being closed.
+
+**To look at pictures**, draw one frame with many steps (`--frames 1 --batch 2000`), and put several next to each other with
+`ffmpeg`'s `tile` or `hstack` filter. Looking at them has shown problems that no test would have.
+
+## Measuring speed
+
+This went wrong more often than anything else. Every one of these led to a wrong conclusion at some point:
+
+- **Only one thing at a time.** Building or testing in the background ruins a measurement.
+- **Alternate** between old and new, and take the median of several rounds. Never measure all of one and then all of the other.
+- **Pin to a core** for small differences: `taskset -c 4`. Cores boost differently, and the same program varied by 12% from one
+  start to the next. Pinned, it's about 1%.
+- **Compare inside one program** if possible. Two separately compiled programs can differ by 10% because code is arranged
+  differently, without any real change. `cargo bench` once said 8% slower for a change that made no difference.
+- With 16 threads at 800x800, results vary by up to 10%. Use one thread and 50 rows (`--size 800x50 --threads 1`), which is what
+  one thread gets there.
+- **Don't use `timeout=` in Python's `subprocess.run`** while measuring. It only checks every 50 ms. Put `timeout 60` in front of
+  the command.
+- **Build with the real flags:** `RUSTFLAGS="-C target-cpu=native"`. Without them, there's no AVX2.
+- If an explanation sounds good, test it. "RGB is faster because red and green are packed together", "two loops cost 8%" and
+  "it's the cache" were all wrong.
+
+The only differences worth acting on are above about 5%, or ones that show up in a pinned, alternating comparison.
+
+### What's fast and what isn't
+
+On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
+
+| Size | One step at a time | Now |
+|---|---|---|
+| 800x800 | 1.5-1.9 ms | 1.4-1.6 ms |
+| 1920x1080 | 40 ms | 15 ms |
+| 3840x2160 | 393 ms | 46-50 ms |
+
+- Large grids are limited by memory, not by calculating. That's why several steps per pass help so much, and why intrinsics
+  wouldn't.
+- Longer passes mean more overlap between bands. 8 steps were 16% *slower* at 800x800, where each band has 50 rows. See
+  `pass_steps()`.
+- Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.
+- `rayon`'s parallel iterators were slower than a single thread here: two loops per step that take less than 0.1 ms each are
+  too short for handing out work. `orx-parallel` was better, but the barrier was twice as fast as that.
+- Drawing is about 3% of a frame. Encoding PNGs with `fast` takes about as long as simulating. `balanced` takes up to 30 times as
+  long and makes busy frames only 5-10% smaller.
+
+### Vectorization
+
+- `color_bytes()` is fragile. Array `.map()` instead of plain loops made it 3 times slower, and so did `round() as u8`: the range
+  checks of `as` are done one by one. It adds 2^23 instead, and reads the number from the lowest bits. That's the same for every
+  float from 0 to 255, which was checked for all of them.
+- Once, naming the threads made `render()` almost 3 times slower, without touching it: the crate was split into compile units
+  differently. `codegen-units = 1` prevents that. Keep it.
+- Cut slices to the same length before a loop, so that the bounds checks disappear.
+- To look at the assembly: `cargo rustc --release --lib -- --emit asm`. Instructions that end in `ps` with `ymm` registers are
+  good, and `ss` means one number at a time. `llvm-mca -mcpu=znver3` estimates cycles.
+
+## Cargo and Rust
+
+- Cargo uses **one** source of `rustflags`: `CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then all matching `target.*.rustflags`
+  joined together, then `build.rustflags`. The global config on this computer sets `target` flags (`mold`, `-Z threads=0`), so
+  `build.rustflags` in the project is silently ignored. `run.fish` uses `--config 'target."cfg(all())".rustflags=...'`,
+  which is added to the global ones.
+- `-Z threads=0` only works on nightly. To try another version: `RUSTFLAGS="..." cargo +stable check`, which skips the global
+  flags.
+- The global config also puts builds into `/bld/cargo/target`. Builds with other settings need their own `CARGO_TARGET_DIR`, or
+  they wait for each other.
+- Rust 1.95 is needed because of `parking_lot`. Only nightly and 1.99 were really tried.
+- `eprintln!` panics if stderr is closed, and panicking twice aborts the program. `print()` in `main.rs` doesn't.
+- Opening `/dev/stderr` as a file empties the file that stderr is redirected to. Every program does that.
+- A bare `{:05}` needs no quotes in bash or fish. `|`, `(` and `!` do.
+- `triomphe` has `serde` on by default, and `image` every format it knows, so turn default features off.
+
+## Techniques that worked
+
+- **`Drop` for giving things back**, with one generic pool (`PoolRef`, `Pooled`). It covers errors and panics without extra
+  code.
+- **Make mistakes impossible to write down** instead of checking for them. `FrameMut` can be drawn to and `FrameRef` can be
+  shared, and nothing is both.
+- **Check assumptions** that can't be expressed in types with `unreachable!()`, and a test that gets there on purpose.
+- **Separate the order of things from the things themselves**, like `PassScheduler`. Then the order can be tested alone.
+- **Separate what from where**, like formats and targets. When code was awkward to name, it usually mixed two jobs.
+- **Find every mistake before the run starts.** Objects, names in a tar and masses are all checked while parsing.
+- **Alternate between two buffers** to need one barrier instead of two.
+- **Generate lists from the code**, like `ImageFormatName` with `strum`, and test the rest: that every format and every example
+  in `--help` really works.
+- **Do refactoring and changes in behavior separately.** Then "everything is identical" is a complete check.
+- **Run every command that goes into the README.** Two were wrong.
+
+## How to work together here
+
+- Discuss the design before writing code if it isn't obvious, and say so if an idea is bad. Suggestions are welcome, and so is
+  changing your mind.
+- Small commits. Write a message for each, but don't commit or stage anything.
+- Dependencies are welcome, except large C or C++ libraries in the program itself. Those can run as separate programs, through
+  pipes.
+- Plain `if`, `match` and loops. No `then` or `then_some`, no `map` or `and_then` right before a `match` or `if let`, and no long
+  chains where a loop is clearer.
+- Newtypes for things with a meaning, and errors with `thiserror`, never strings.
+- `Arc` is `triomphe`'s, mutexes that can wait are `parking_lot`'s. Handles are called `...Ref`, and so are their variables.
+- If a method doesn't use `self`, it's an associated function. Trait bounds also go on the struct.
+- What users see follows the principle of least astonishment: what do other Unix programs do?
+- The code is often edited by hand in between, so read it again before changing it.
+- Temporary files go into their own folder, and are deleted by their full path, without variables in `rm -rf`.
