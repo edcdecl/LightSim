@@ -40,7 +40,15 @@ Two flags that do what they sound like, at the start and the end of the program.
 
 - [x] Temporal blocking: run several steps on a few rows at a time while they're still in the cache. This more than doubled
       the speed at 1920x1080, and made it over 5 times as fast at 3840x2160
-- [ ] Compute `mass` instead of storing it, which would be a quarter less memory to go through
+- [ ] Store `mass` in less memory than a float for each pixel. The pictures have to stay exactly the same, with any custom
+      materials. First results are in `NOTES.md`
+  - [x] Try runs of pixels with the same mass: 20-30% less time at 1920x1080 in simple scenes, but much slower in busy ones
+  - [ ] Try a byte per pixel that chooses between two masses, for each row that has at most two
+  - [ ] Try a byte per pixel that's an index into a table of up to 8 masses, with intrinsics through `fearless_simd`
+  - [ ] Choose one, and keep the array for rows that it can't do or where it's slower. An enum for each row, not generics
+  - [ ] Add a scene with many objects to `cargo bench`
+- [ ] Measure `pass_steps()` again after that, because longer passes may fit into the cache
+- [ ] Try the same for `remaining_speed`
 
 ## 7. GPU version
 
@@ -92,7 +100,6 @@ How everything works, how to check and measure changes, and what was learned alo
 - **`status` and `saved` as outputs:** neither is an image. `--status` is a flag, and a `tar` can be read while it's written.
 - **A hash set for finding outputs with the same format:** there are only ever a few outputs.
 - **Work stealing for the encoders:** they share one queue, and images can only be delivered in order if jobs are taken in order.
-- **Intrinsics:** the compiler already vectorizes everything that matters, and the rest is limited by memory.
 - **Moving and exposing a row in one loop:** it isn't faster than two.
 - **CMYK:** it describes ink, not light. Finished images can be converted.
 - **A built-in window:** `ffplay` can show frames from a pipe.

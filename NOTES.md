@@ -190,8 +190,20 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 | 1920x1080 | 40 ms | 15 ms |
 | 3840x2160 | 393 ms | 46-50 ms |
 
-- Large grids are limited by memory, not by calculating. That's why several steps per pass help so much, and why intrinsics
-  wouldn't.
+- Large grids are limited by memory, not by calculating. That's why several steps per pass help so much. Intrinsics
+  only make sense where they save memory or do something that the compiler can't, like looking up masses in a table.
+- **Storing `mass` as runs** of equal pixels instead of an array was tried in a copy, with the same pictures. How much time
+  `advance()` takes compared to the array, for different average lengths of the runs:
+
+  | Pixels per run | 800x50, 1 thread | 1920x1080, 16 threads |
+  |---|---|---|
+  | 4 | +255 to +279% | +12 to +48% |
+  | 16 | +58 to +83% | -4 to -11% |
+  | 64 | -1 to +22% | -19 to -30% |
+  | 256 | -4 to +7% | -19 to -29% |
+
+  Short runs are slow, and where it starts to be worth it depends on the size of the grid. The array's speed doesn't depend on
+  the scene.
 - Longer passes mean more overlap between bands. 8 steps were 16% *slower* at 800x800, where each band has 50 rows. See
   `pass_steps()`.
 - Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.
@@ -254,6 +266,8 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   pipes.
 - Plain `if`, `match` and loops. No `then` or `then_some`, no `map` or `and_then` right before a `match` or `if let`, and no long
   chains where a loop is clearer.
+- For SIMD that the compiler can't do by itself: `fearless_simd` first, then intrinsics by hand, and `wide` only as a last
+  resort.
 - Newtypes for things with a meaning, and errors with `thiserror`, never strings.
 - `Arc` is `triomphe`'s, mutexes that can wait are `parking_lot`'s. Handles are called `...Ref`, and so are their variables.
 - If a method doesn't use `self`, it's an associated function. Trait bounds also go on the struct.
