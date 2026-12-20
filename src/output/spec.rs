@@ -2,6 +2,7 @@
 
 #![expect(dead_code, reason = "parsed outputs aren't used until the writers are implemented")]
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -275,6 +276,14 @@ pub enum Stream {
 
     /// A file or pipe.
     Path(PathBuf),
+}
+impl fmt::Display for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Stdout => f.write_str("stdout"),
+            Self::Path(path) => path.display().fmt(f),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

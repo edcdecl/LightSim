@@ -59,18 +59,20 @@ impl Deref for FrameRef {
     }
 }
 
-struct Pool {
-    state: Mutex<State>,
-
-    /// Notified when a buffer is returned or the pool is stopped.
-    changed: Condvar,
-}
-
 struct State {
     /// The most recently returned buffer is last, and gets used first because it's the most likely to be in the cache.
     free: Vec<Box<[u8]>>,
 
     stopped: bool,
+}
+
+struct Pool {
+    state: Mutex<State>,
+
+    /// Notified when a buffer is returned or the pool is stopped.
+    changed: Condvar,
+
+    capacity: usize,
 }
 
 /// The pool was stopped, so no more frames should be drawn.
@@ -91,7 +93,13 @@ impl PoolRef {
             }),
 
             changed: Condvar::new(),
+            capacity: count,
         }))
+    }
+
+    /// The most frames that can exist at once.
+    pub fn capacity(&self) -> usize {
+        self.0.capacity
     }
 
     /// Takes a buffer to draw a frame in, sleeping until one is returned if they're all in use. It still has the pixels

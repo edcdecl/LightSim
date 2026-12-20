@@ -1,7 +1,5 @@
 //! Command line parsing.
 
-#![expect(dead_code, reason = "parsed options aren't used until outputs are implemented")]
-
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::str::FromStr;
 
