@@ -14,6 +14,7 @@ use self::output::{Error, Writers};
 use self::status::Status;
 
 mod args;
+mod object_spec;
 mod output;
 mod status;
 

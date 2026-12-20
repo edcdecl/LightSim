@@ -16,6 +16,7 @@ use self::settings::{Settings, Size};
 
 mod band;
 mod draw;
+pub mod object;
 mod rows;
 mod scene;
 mod schedule;

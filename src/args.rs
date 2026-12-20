@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Material, Settings, Size};
 
+use crate::object_spec::{self, ObjectSpec};
 use crate::output::spec::{self, Output, Stream};
 
 /// Waves with shorter periods than this are too fast for the grid to carry.
@@ -66,6 +67,10 @@ pub struct Args {
     #[arg(long, default_value_t = DEFAULT_SETTINGS.exposure, value_parser = positive::<f32>)]
     pub exposure: f32,
 
+    /// Something for the light to shine on, as SHAPE[,KEY=VALUE]... [default: a glass disc in the middle]
+    #[arg(long = "object", value_name = "OBJECT", long_help = object_spec::HELP)]
+    pub objects: Vec<ObjectSpec>,
+
     /// Mass of the glass, where clear areas are 1. The further from 1, the more it bends light
     #[arg(long, default_value_t = DEFAULT_SETTINGS.glass_mass, value_parser = positive::<f32>)]
     pub glass_mass: f32,
@@ -96,20 +101,47 @@ impl Args {
         }
     }
 
+    /// What the material called glass is made of.
+    fn glass(&self) -> Material {
+        Material {
+            mass: self.glass_mass,
+            absorption: [0.0; 3],
+            tint: self.glass_tint,
+        }
+    }
+
     /// Checks the rules that involve more than one option.
     fn validate(&self) -> Result<(), ArgsError> {
-        for (area, mass) in [("clear", CLEAR_MASS), ("glass", self.glass_mass)] {
+        let mut masses = vec![("clear areas".to_owned(), CLEAR_MASS), ("glass".to_owned(), self.glass_mass)];
+
+        for (number, spec) in (1..).zip(&self.objects) {
+            match spec.to_object(self.glass()) {
+                Some(object) => masses.push((format!("object {number}"), object.material.mass)),
+                None if self.objects.len() > 1 => return Err(ArgsError::NoneAndObjects),
+                None => {}
+            }
+        }
+
+        for (area, mass) in masses {
             for (color, shift) in ["red", "green", "blue"].into_iter().zip(self.color_shifts) {
                 let shifted = mass + shift;
 
                 if shifted <= 0.0 || shifted > MAX_MASS {
-                    return Err(ArgsError::InvalidMass { area, color, mass: shifted, });
+                    return Err(ArgsError::InvalidMass {
+                        area,
+                        color,
+                        mass: shifted,
+                    });
                 }
             }
         }
 
         if self.outputs.iter().filter(|output| output.target.stream() == Some(&Stream::Stdout)).count() > 1 {
             return Err(ArgsError::MultipleStdout);
+        }
+
+        if !self.objects.is_empty() {
+            return Err(ArgsError::ObjectsNotImplemented);
         }
 
         Ok(())
@@ -119,15 +151,21 @@ impl Args {
 /// Options that don't work together.
 #[derive(Debug, PartialEq, thiserror::Error)]
 enum ArgsError {
-    #[error("the mass of {area} areas for {color} is {mass}, but it must be above 0 and at most {MAX_MASS}")]
+    #[error("the mass of {area} for {color} is {mass}, but it must be above 0 and at most {MAX_MASS}")]
     InvalidMass {
-        area: &'static str,
+        area: String,
         color: &'static str,
         mass: f32,
     },
 
     #[error("only one output can go to stdout")]
     MultipleStdout,
+
+    #[error("--object none can't be used together with other objects")]
+    NoneAndObjects,
+
+    #[error("--object isn't implemented yet")]
+    ObjectsNotImplemented,
 }
 
 /// An option's value that isn't allowed.
@@ -287,6 +325,24 @@ mod tests {
         for value in ["-1", "nan", "inf", "fast", ""] {
             assert_eq!(interval(&[&format!("--status={value}")]), None, "{value}");
         }
+    }
+
+    #[test]
+    fn objects() {
+        let validate = |arguments: &[&str]| {
+            Args::try_parse_from(["light-sim", "-o", "-"].iter().chain(arguments)).unwrap().validate()
+        };
+
+        let circle = "circle,x=1,y=1,radius=1";
+        let heavy = format!("{circle},mass=1.95");
+
+        assert_eq!(validate(&["--object", circle]), Err(ArgsError::ObjectsNotImplemented));
+        assert_eq!(validate(&["--object", "none"]), Err(ArgsError::ObjectsNotImplemented));
+        assert_eq!(validate(&["--object", circle, "--object", "none"]), Err(ArgsError::NoneAndObjects));
+
+        // this is only too much together with the color shift
+        let error = validate(&["--object", circle, "--object", &heavy]).unwrap_err();
+        assert!(matches!(error, ArgsError::InvalidMass { area, color: "red", .. } if area == "object 2"));
     }
 
     #[test]

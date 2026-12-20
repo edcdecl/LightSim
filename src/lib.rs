@@ -2,6 +2,7 @@
 //! Simulates light as waves that pass through a glass disc.
 
 pub use self::simulation::Simulation;
+pub use self::simulation::object::{Material, Object, Point, Shape};
 pub use self::simulation::settings::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
 
 mod simulation;
