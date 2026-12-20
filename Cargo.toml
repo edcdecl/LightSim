@@ -24,6 +24,9 @@ triomphe = { version = "0.1", default-features = false, features = ["std"] }
 [dev-dependencies]
 criterion = "0.8"
 
+[profile.release]
+codegen-units = 1
+
 # these don't have benchmarks of their own, and wouldn't understand the options of cargo bench
 [lib]
 bench = false
