@@ -1,10 +1,5 @@
 //! Frames that are shared between outputs, and the buffers they reuse.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "frames aren't drawn until the outputs are implemented")
-)]
-
 use std::mem;
 use std::ops::Deref;
 use std::time::Duration;

@@ -8,9 +8,12 @@ use crossbeam::channel::{self, Sender, TrySendError};
 use light_sim::Size;
 
 use self::frame::{FrameRef, PoolRef};
-use self::spec::{ImageFormat, ImageTarget, Output, Stream};
+use self::image::ImageWriter;
+use self::spec::{ImageTarget, Output, Stream};
 
+mod files;
 pub mod frame;
+mod image;
 pub mod spec;
 mod stream;
 
@@ -33,13 +36,13 @@ struct Writer {
     /// Has room for every frame that can exist at once, so it can never be full. [`Writers::send`] checks that.
     frames: Sender<FrameRef>,
 
-    thread: JoinHandle<Result<(), Error>>,
+    /// These all take frames from the same queue.
+    threads: Vec<JoinHandle<Result<(), Error>>>,
 }
 
-/// An output stopped early, either because it failed or because nobody is reading it anymore.
-#[derive(Debug, thiserror::Error)]
-#[error("an output stopped")]
-pub struct Closed;
+/// Threads for each output that writes one file per frame. With the default settings, this is enough for PNGs to be
+/// saved almost as fast as they're drawn, and more didn't help.
+const FILE_THREADS: usize = 3;
 
 /// Writes frames to every output, each on its own thread.
 pub struct Writers(Vec<Writer>);
@@ -48,40 +51,43 @@ impl Writers {
     pub fn new(outputs: &[Output], size: Size, pool_ref: &PoolRef) -> Result<Self, Error> {
         outputs
             .iter()
-            .map(|output| match output {
-                Output::Images {
-                    format: ImageFormat::Png { .. },
-                    ..
-                } => Err(Error::NotImplemented("png")),
+            .map(|output| {
+                let (frames, receiver) = channel::bounded(pool_ref.capacity());
 
-                Output::Images {
-                    target: ImageTarget::Files(_),
-                    ..
-                } => Err(Error::NotImplemented("one file per frame")),
+                let threads = match output {
+                    Output::Images {
+                        format,
+                        target: ImageTarget::Stream(stream),
+                    } => {
+                        let mut writer = ImageWriter::new(format.clone(), size);
+                        let mut file = stream::open(stream)?;
+                        let stream = stream.clone();
 
-                Output::Progress { .. } => Err(Error::NotImplemented("progress")),
+                        vec![spawn(pool_ref, move || {
+                            stream::write_images(&mut writer, receiver, &mut file)
+                                .map_err(|source| Error::Write { stream, source })
+                        })]
+                    }
 
-                Output::Saved { .. } => Err(Error::NotImplemented("saved")),
+                    Output::Images {
+                        format,
+                        target: ImageTarget::Files(template),
+                    } => (0..FILE_THREADS)
+                        .map(|_| {
+                            let mut writer = ImageWriter::new(format.clone(), size);
+                            let template = template.clone();
+                            let receiver = receiver.clone();
 
-                Output::Images {
-                    format,
-                    target: ImageTarget::Stream(stream),
-                } => {
-                    let mut file = stream::open(stream)?;
+                            spawn(pool_ref, move || files::write_images(&mut writer, &template, receiver))
+                        })
+                        .collect(),
 
-                    let format = format.clone();
+                    Output::Progress { .. } => return Err(Error::NotImplemented("progress")),
 
-                    let stream = stream.clone();
+                    Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
+                };
 
-                    let (frames, receiver) = channel::bounded(pool_ref.capacity());
-
-                    let thread = thread::spawn(move || {
-                        stream::write_images(&format, size, receiver, &mut file)
-                            .map_err(|source| Error::Write { stream, source })
-                    });
-
-                    Ok(Writer { frames, thread })
-                }
+                Ok(Writer { frames, threads })
             })
             .collect::<Result<_, _>>()
             .map(Self)
@@ -89,40 +95,70 @@ impl Writers {
 
     /// Queues a frame for every output, without waiting.
     ///
-    /// # Panics
-    ///
-    /// Panics if there are more frames than the pool given to [`Writers::new`] can have.
-    pub fn send(&self, frame_ref: &FrameRef) -> Result<(), Closed> {
+    /// Outputs that have already ended don't get it. The pool is stopped by then, so it's the last one anyway.
+    pub fn send(&self, frame_ref: &FrameRef) {
         for writer in &self.0 {
             match writer.frames.try_send(frame_ref.clone()) {
-                Ok(()) => {}
-                Err(TrySendError::Disconnected(_)) => return Err(Closed),
-                Err(TrySendError::Full(_)) => panic!("there are more frames than buffers in the pool"),
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+
+                // the queue has room for every frame that the pool can have
+                Err(TrySendError::Full(_)) => unreachable!(),
             }
         }
-
-        Ok(())
     }
 
     /// Waits for every output to write the frames it has left, and returns everything that went wrong.
     pub fn finish(self) -> Vec<Error> {
         // close every queue first, so that they all finish at the same time
-        let threads: Vec<_> = self.0.into_iter().map(|writer| writer.thread).collect();
+        let writers: Vec<_> = self.0.into_iter().map(|writer| writer.threads).collect();
 
-        threads
+        writers
             .into_iter()
-            .filter_map(|thread| {
-                thread
-                    .join()
-                    .unwrap_or_else(|payload| panic::resume_unwind(payload))
-                    .err()
+            .filter_map(|threads| {
+                let errors: Vec<_> = threads
+                    .into_iter()
+                    .filter_map(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|payload| panic::resume_unwind(payload))
+                            .err()
+                    })
+                    .collect();
+
+                // threads of the same output usually fail for the same reason, so one error is enough
+                errors.into_iter().next()
             })
             .collect()
     }
 }
 
+/// Starts a thread that stops the pool when it ends.
+///
+/// Threads only end early if they fail, panic, or have nobody to write to anymore, and then there's no point in drawing
+/// more frames. When they end normally, the last frame has already been drawn.
+fn spawn(
+    pool_ref: &PoolRef,
+    write: impl FnOnce() -> Result<(), Error> + Send + 'static,
+) -> JoinHandle<Result<(), Error>> {
+    struct StopOnDrop(PoolRef);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+
+    let stop_on_drop = StopOnDrop(pool_ref.clone());
+
+    thread::spawn(move || {
+        let _stop_on_drop = stop_on_drop;
+
+        write()
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::time::Duration;
 
     use crossbeam::channel::Receiver;
@@ -132,13 +168,30 @@ mod tests {
     /// One writer that never takes a frame from its queue.
     fn stuck_writer(max_frames: usize) -> (Writers, Receiver<FrameRef>) {
         let (frames, receiver) = channel::bounded(max_frames);
-        let thread = thread::spawn(|| Ok(()));
 
-        (Writers(vec![Writer { frames, thread }]), receiver)
+        (Writers(vec![Writer { frames, threads: vec![] }]), receiver)
     }
 
-    fn send(writers: &Writers, pool_ref: &PoolRef) -> Result<(), Closed> {
-        writers.send(&pool_ref.take().unwrap().share(0, Duration::ZERO))
+    fn send(writers: &Writers, pool_ref: &PoolRef) {
+        writers.send(&pool_ref.take().unwrap().share(0, Duration::ZERO));
+    }
+
+    /// Draws up to `frames` single-pixel frames, and returns how many there were before the pool was stopped.
+    fn draw(output: &str, frames: u8) -> (u8, Vec<Error>) {
+        let size = Size::square(1.try_into().unwrap());
+        let pool_ref = PoolRef::new(4, 3);
+        let writers = Writers::new(&[output.parse().unwrap()], size, &pool_ref).unwrap();
+
+        let drawn = (0..frames)
+            .map_while(|index| {
+                let mut frame = pool_ref.take().ok()?;
+                frame.pixels_mut().fill(index);
+                writers.send(&frame.share(index.into(), Duration::ZERO));
+                Some(())
+            })
+            .count();
+
+        (drawn.try_into().unwrap(), writers.finish())
     }
 
     #[test]
@@ -147,29 +200,56 @@ mod tests {
         let (writers, receiver) = stuck_writer(3);
 
         for _ in 0..3 {
-            send(&writers, &pool_ref).unwrap();
+            send(&writers, &pool_ref);
         }
 
         assert_eq!(receiver.len(), 3);
     }
 
     #[test]
-    #[should_panic(expected = "more frames than buffers")]
+    #[should_panic(expected = "unreachable")]
     fn too_many_frames_are_a_bug() {
         let pool_ref = PoolRef::new(2, 1);
         let (writers, _receiver) = stuck_writer(1);
 
         for _ in 0..2 {
-            send(&writers, &pool_ref).unwrap();
+            send(&writers, &pool_ref);
         }
     }
 
     #[test]
-    fn sending_to_a_stopped_writer_fails() {
-        let pool_ref = PoolRef::new(1, 1);
-        let (writers, receiver) = stuck_writer(1);
+    fn every_frame_gets_its_own_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_str().unwrap();
 
-        drop(receiver);
-        assert!(send(&writers, &pool_ref).is_err());
+        let (drawn, errors) = draw(&format!("raw:{path}/{{:03}}"), 50);
+        assert_eq!((drawn, errors.len()), (50, 0));
+
+        assert_eq!(fs::read_dir(path).unwrap().count(), 50);
+
+        for index in 0..50 {
+            assert_eq!(fs::read(format!("{path}/{index:03}")).unwrap(), [index; 3]);
+        }
+    }
+
+    #[test]
+    fn one_failing_thread_stops_the_pool() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_str().unwrap();
+
+        // only frame 5 fails, because its path is a folder
+        fs::create_dir(format!("{path}/5")).unwrap();
+
+        let (drawn, errors) = draw(&format!("raw:{path}/{{}}"), 250);
+        assert!((6..250).contains(&drawn), "{drawn} frames were drawn");
+        assert!(matches!(errors.as_slice(), [Error::Open { .. }]), "{errors:?}");
+    }
+
+    #[test]
+    fn panicking_thread_stops_the_pool() {
+        let pool_ref = PoolRef::new(1, 1);
+
+        assert!(spawn(&pool_ref, || panic!("this panic is part of the test")).join().is_err());
+        assert!(pool_ref.take().is_err());
     }
 }

@@ -30,6 +30,7 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
     };
 
     for index in 0..args.frames.map_or(u64::MAX, NonZeroU64::get) {
+        // this also fails if an output ended early
         let Ok(mut frame) = pool_ref.take() else {
             break;
         };
@@ -39,9 +40,7 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
 
         let frame_ref = frame.share(index, start.elapsed());
 
-        if writers.send(&frame_ref).is_err() {
-            break;
-        }
+        writers.send(&frame_ref);
     }
 
     Ok(writers.finish())
