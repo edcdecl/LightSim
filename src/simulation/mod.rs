@@ -81,7 +81,7 @@ impl Simulation {
 
         // the last band can be shorter, and the copies can't reach past a band's direct neighbors
         let last_band_rows = height - (band_count - 1) * band_rows;
-        let pass_steps = schedule::pass_steps(band_rows).min(last_band_rows);
+        let pass_steps = schedule::pass_steps(band_rows * width).min(last_band_rows);
 
         let bands: Box<[_]> = (0..band_count)
             .map(|index| {

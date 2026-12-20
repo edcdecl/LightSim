@@ -5,14 +5,15 @@ use super::rows::BandRows;
 /// The most steps in one pass.
 pub const MAX_PASS_STEPS: usize = 16;
 
-/// Chooses how many steps to run in one pass, for bands with this many rows.
+/// Chooses how many steps to run in one pass, for bands with this many pixels.
 ///
-/// More steps use the cache better, which matters for large grids. But bands also overlap more, so for bands with few rows, a
-/// lot of the work would be done twice. These numbers were the fastest on a Ryzen 9 5950X.
-pub fn pass_steps(band_rows: usize) -> usize {
-    match band_rows / 8 {
-        0..8 => 4,
-        8..16 => 8,
+/// More steps use the cache better, which matters for large bands. But bands also overlap more, so for small ones, a lot of the
+/// work would be done twice. It depends on the pixels and not only on the rows: with the same rows, wider bands need more
+/// steps. These numbers were the fastest on a Ryzen 9 5950X.
+pub fn pass_steps(band_pixels: usize) -> usize {
+    match band_pixels {
+        0..100_000 => 4,
+        100_000..150_000 => 8,
         _ => MAX_PASS_STEPS,
     }
 }

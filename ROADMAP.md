@@ -11,8 +11,8 @@ Pictures don't have to stay the same bit for bit, as long as they look about the
       `fearless_simd`. Rows with more masses, and CPUs without AVX2, keep the array
 - [x] Add a scene with many objects to `cargo bench`
 - [x] Use `spin`'s fair lock, so that threads can't get stuck at the barrier. It's also faster for small pictures
-- [ ] Measure `pass_steps()` again. Rows take less memory now, so longer passes may fit into the cache, and meeting at the barrier
-      is cheaper, which is good for short ones. Also check if it should depend on the width, and not only on the rows
+- [x] Measure `pass_steps()` again. It depends on the pixels in each band now, not only on its rows. With 16 threads, that took
+      22% less time at 2560x1440, 34% less at 3840x720 and 46% less at 640x2160, and made no difference at 1920x1080 and 4K
 
 ## 2. Saving and resuming
 
@@ -65,6 +65,8 @@ long line. The C++ version does this too. It was hard to see until lights could 
 ## Maybe later
 
 - [ ] Store `remaining_speed` like `mass`
+- [ ] Choose the steps per pass from the hardware instead of a table: from the cache sizes, if the measurements show that the best
+      choice follows them, or by timing a few passes at the start, which works because the result is the same for any number
 - [ ] Palettes with more than 8 masses, for scenes with many kinds of glass in a row. `Avx2Palette` and its loop get a const
       generic for the number of registers: look up the index in each one, and blend the results. Each number needs a variant in
       `Storage`, so only 1, 2 and 4, for 8, 16 and 32 masses. Measure when the array is faster. Gather has no limit, but it's

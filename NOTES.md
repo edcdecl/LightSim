@@ -240,8 +240,31 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   Normal builds gain more on small grids because the palette always uses AVX2, and the array only does with the right flags.
 - **`Avx2Palette` proves that the CPU has AVX2**, because its `f32x8<Avx2>` can't be made without it. So nothing has to be checked
   while simulating, and a palette can't exist on a CPU that would crash. `RowMass` hides how the masses are stored.
-- Longer passes mean more overlap between bands. 8 steps were 16% *slower* at 800x800, where each band has 50 rows. See
-  `pass_steps()`.
+- **Steps per pass depend on the pixels in each band**, not only on its rows. Longer passes use the cache better, but bands also
+  overlap more, so more work is done twice. With 68 rows per band, 960x1080 was fastest with 2 steps, 1920x1080 with 8 and
+  3840x1080 with 16. The fastest choices, in ms for 16 steps with 16 threads unless it says otherwise:
+
+  | Picture | Pixels per band | 2 | 4 | 8 | 16 |
+  |---|---|---|---|---|---|
+  | 400x400 | 10,000 | 0.46 | **0.45** | 0.54 | 0.67 |
+  | 800x800 | 40,000 | **1.29** | 1.32 | 1.87 | 2.22 |
+  | 1280x720 | 58,000 | 1.99 | **1.89** | 2.47 | 4.02 |
+  | 960x1080 | 65,000 | **2.02** | 2.28 | 3.14 | 3.82 |
+  | 640x2160 | 86,000 | **2.48** | 2.83 | 3.54 | 4.34 |
+  | 1920x1080 | 130,000 | 16.9 | 11.0 | **10.8** | 11.2 |
+  | 3840x720 | 173,000 | 35.8 | 31.8 | 23.4 | **19.8** |
+  | 2560x1440 | 230,000 | 51.2 | 33.1 | 25.8 | **19.2** |
+  | 3840x2160 | 520,000 | 152.6 | 90.2 | 52.7 | **40.2** |
+  | 3840x2160, 8 threads | 1,040,000 | 162.8 | 83.0 | 45.2 | **32.3** |
+
+  The scene with many circles needed the same as the disc. 6 and 12 steps were never the fastest, and 12 leaves a short pass of
+  4 for every 16 steps. Below 100,000 pixels, 2 and 4 are close, so it stays at 4. With 16 threads, 200,000 pixels are about
+  2.6 MB per color, close to the 4 MB of L3 that each core gets here, which might mean something on other CPUs too.
+
+  Small sizes vary a lot between runs: 960x1080 with 8 steps took anywhere from 2.0 to 3.2 ms. Two programs that chose the same
+  steps differed by up to 5% at 800x800 and 1920x1080, so smaller differences aren't real.
+- **Measure threads in separate programs.** Several simulations in one program made 800x800 look over twice as slow, probably
+  because threads that just finished keep spinning while the next simulation is measured.
 - Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.
 - **`spin` needs its `use_ticket_mutex` feature.** Threads that wait at its barrier keep taking a lock, and the last one needs the
   same lock to arrive. Without a fair lock, it sometimes hardly got a turn: debug builds with 16 threads got stuck for many
