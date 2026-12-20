@@ -218,7 +218,7 @@ mod tests {
             top += assignment.total() + 1;
         }
 
-        let own_rows: usize = bands.iter().map(|band| band.assignment.grid_rows().len()).sum();
+        let own_rows: usize = bands.iter().map(|band| band.assignment.grid_rows().iter().len()).sum();
         assert_eq!(own_rows, 30, "every row of the picture belongs to one band");
     }
 }

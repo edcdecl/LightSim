@@ -1,6 +1,6 @@
 //! How waves move.
 
-use std::ops::Range;
+use std::range::Range;
 
 use super::band::{GridWidth, LightColumns};
 use super::mass::{RowHeights, RowMass};
@@ -27,7 +27,7 @@ impl Waves {
         let to = self.width.indices_of_rows(rows);
         let from_pixels = self.width.indices_of_rows(from_rows);
 
-        self.height[to.clone()].copy_from_slice(&from.height[from_pixels.clone()]);
+        self.height[to].copy_from_slice(&from.height[from_pixels]);
         self.velocity[to].copy_from_slice(&from.velocity[from_pixels]);
     }
 }
@@ -53,7 +53,7 @@ impl Channel {
                 .map(RowMass::new)
                 .collect(),
             remaining_speed,
-            accumulated_light: vec![0.0; width.get() * assignment.grid_rows().len()].into(),
+            accumulated_light: vec![0.0; width.get() * assignment.grid_rows().iter().len()].into(),
         }
     }
 
@@ -73,7 +73,7 @@ impl Channel {
                 Action::Move { row, step } => {
                     if let Some(light_height) = light_heights[step] {
                         for columns in lights.row(row) {
-                            self.row_height(row)[columns.clone()].fill(light_height);
+                            self.row_height(row)[*columns].fill(light_height);
                         }
                     }
 
@@ -102,7 +102,7 @@ impl Channel {
     fn move_row(&mut self, row: usize) {
         let row = self.waves.width.indices_of_row(row);
 
-        for (height, velocity) in self.waves.height[row.clone()].iter_mut().zip(&self.waves.velocity[row]) {
+        for (height, velocity) in self.waves.height[row].iter_mut().zip(&self.waves.velocity[row]) {
             *height += velocity;
         }
     }
@@ -168,7 +168,7 @@ impl Channel {
 
         let row = self.waves.width.indices_of_row(row);
 
-        for (velocity, remaining) in self.waves.velocity[row.clone()].iter_mut().zip(&remaining_speed[row]) {
+        for (velocity, remaining) in self.waves.velocity[row].iter_mut().zip(&remaining_speed[row]) {
             *velocity *= remaining;
         }
     }

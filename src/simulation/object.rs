@@ -1,6 +1,6 @@
 //! Things that are in the way of the light.
 
-use std::ops::Range;
+use std::range::Range;
 
 use super::scene::to_f64;
 use super::settings::{CLEAR_MASS, Size};
@@ -134,7 +134,10 @@ impl Shape {
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "numbers outside of the grid are clamped")]
 fn pixels_between(start: f64, end: f64, len: usize) -> Range<usize> {
-    (start.floor() as usize).min(len)..(end.ceil() as usize).saturating_add(1).min(len)
+    Range {
+        start: (start.floor() as usize).min(len),
+        end: (end.ceil() as usize).saturating_add(1).min(len),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,11 +227,11 @@ mod tests {
     fn bounds_stay_in_the_grid() {
         let bounds = |x, y, width, height| Shape::rectangle(Point { x, y }, width, height).bounds(100, 50);
 
-        assert_eq!(bounds(-50.0, 1000.0, 10.0, 10.0), (0..1, 50..50));
-        assert_eq!(bounds(50.0, 25.0, 1e300, 1e300), (0..100, 0..50));
+        assert_eq!(bounds(-50.0, 1000.0, 10.0, 10.0), (Range::from(0..1), Range::from(50..50)));
+        assert_eq!(bounds(50.0, 25.0, 1e300, 1e300), (Range::from(0..100), Range::from(0..50)));
 
         let (columns, rows) = bounds(50.0, 25.0, 10.0, 4.0);
-        assert!(columns.start <= 45 && columns.end >= 55 && columns.len() < 15, "{columns:?}");
-        assert!(rows.start <= 23 && rows.end >= 27 && rows.len() < 9, "{rows:?}");
+        assert!(columns.start <= 45 && columns.end >= 55 && columns.iter().len() < 15, "{columns:?}");
+        assert!(rows.start <= 23 && rows.end >= 27 && rows.iter().len() < 9, "{rows:?}");
     }
 }

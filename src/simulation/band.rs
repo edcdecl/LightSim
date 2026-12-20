@@ -1,7 +1,7 @@
 //! A part of the grid that's simulated by one thread.
 
 use std::array;
-use std::ops::Range;
+use std::range::Range;
 
 use super::scene::Scene;
 use super::schedule::{BandAssignment, Pass};
@@ -32,12 +32,12 @@ impl GridWidth {
     ///
     /// For example, with a width of 10, rows 2 and 3 are at indices 20 to 39, so this returns `20..40` for `2..4`.
     pub fn indices_of_rows(self, rows: Range<usize>) -> Range<usize> {
-        rows.start * self.0..rows.end * self.0
+        Range { start: rows.start * self.0, end: rows.end * self.0 }
     }
 
     /// Returns the range of indices that one row covers.
     pub fn indices_of_row(self, row: usize) -> Range<usize> {
-        self.indices_of_rows(row..row + 1)
+        self.indices_of_rows(Range { start: row, end: row + 1 })
     }
 }
 
@@ -154,28 +154,28 @@ impl Band {
 
     /// Copies the rows that other bands need.
     pub fn share(&self, edges: &mut Edges) {
-        let all = 0..self.assignment.padding();
+        let all = Range { start: 0, end: self.assignment.padding() };
 
         for (channel, to) in self.channels.iter().zip(&mut edges.first_rows) {
-            to.copy_rows(all.clone(), &channel.waves, self.assignment.first_shared());
+            to.copy_rows(all, &channel.waves, self.assignment.first_shared());
         }
 
         for (channel, to) in self.channels.iter().zip(&mut edges.last_rows) {
-            to.copy_rows(all.clone(), &channel.waves, self.assignment.last_shared());
+            to.copy_rows(all, &channel.waves, self.assignment.last_shared());
         }
     }
 
     /// Updates the copies of the rows above this band.
     pub fn update_above(&mut self, edges_above: &Edges) {
         for (channel, from) in self.channels.iter_mut().zip(&edges_above.last_rows) {
-            channel.waves.copy_rows(self.assignment.padding_above(), from, 0..self.assignment.padding());
+            channel.waves.copy_rows(self.assignment.padding_above(), from, Range { start: 0, end: self.assignment.padding() });
         }
     }
 
     /// Updates the copies of the rows below this band.
     pub fn update_below(&mut self, edges_below: &Edges) {
         for (channel, from) in self.channels.iter_mut().zip(&edges_below.first_rows) {
-            channel.waves.copy_rows(self.assignment.padding_below(), from, 0..self.assignment.padding());
+            channel.waves.copy_rows(self.assignment.padding_below(), from, Range { start: 0, end: self.assignment.padding() });
         }
     }
 }

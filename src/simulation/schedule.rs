@@ -2,7 +2,7 @@
 //! other, and in which order a band's rows are simulated.
 
 use std::num::NonZeroUsize;
-use std::ops::Range;
+use std::range::Range;
 
 use super::settings::Size;
 
@@ -93,7 +93,7 @@ impl BandAssignment {
     /// The rows of the grid that belong to it.
     #[must_use]
     pub fn grid_rows(&self) -> Range<usize> {
-        self.grid_rows.clone()
+        self.grid_rows
     }
 
     /// Rows of copies on each side.
@@ -117,23 +117,23 @@ impl BandAssignment {
     /// Number of rows with the padding.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.grid_rows.len() + 2 * self.padding
+        self.grid_rows.iter().len() + 2 * self.padding
     }
 
     /// The band's own rows.
     #[must_use]
     pub fn own(&self) -> Range<usize> {
-        self.padding..self.padding + self.grid_rows.len()
+        Range { start: self.padding, end: self.padding + self.grid_rows.iter().len() }
     }
 
     #[must_use]
     pub fn padding_above(&self) -> Range<usize> {
-        0..self.padding
+        Range { start: 0, end: self.padding }
     }
 
     #[must_use]
     pub fn padding_below(&self) -> Range<usize> {
-        self.own().end..self.total()
+        Range { start: self.own().end, end: self.total() }
     }
 
     /// The rows that the band above needs copies of.
@@ -141,7 +141,7 @@ impl BandAssignment {
     pub fn first_shared(&self) -> Range<usize> {
         let start = self.own().start;
 
-        start..start + self.padding
+        Range { start, end: start + self.padding }
     }
 
     /// The rows that the band below needs copies of.
@@ -149,7 +149,7 @@ impl BandAssignment {
     pub fn last_shared(&self) -> Range<usize> {
         let end = self.own().end;
 
-        end - self.padding..end
+        Range { start: end - self.padding, end }
     }
 
     /// The band and this many rows around it, without the ones that are outside of the grid.
@@ -160,7 +160,7 @@ impl BandAssignment {
         let above = if self.band_above.is_some() { margin } else { 0 };
         let below = if self.band_below.is_some() { margin } else { 0 };
 
-        own.start - above..own.end + below
+        Range { start: own.start - above, end: own.end + below }
     }
 }
 
@@ -221,7 +221,7 @@ impl Schedule {
                 let rows = if is_last { last_band_rows } else { band_rows };
 
                 BandAssignment {
-                    grid_rows: first_row..first_row + rows,
+                    grid_rows: Range { start: first_row, end: first_row + rows },
                     padding: pass_steps,
                     band_above: if index > 0 { Some(index - 1) } else { None },
                     band_below: if is_last { None } else { Some(index + 1) },
@@ -333,7 +333,7 @@ mod tests {
             for count in [padding, padding + 1, 2 * padding, 50] {
                 for (has_band_above, has_band_below) in [(false, false), (false, true), (true, false), (true, true)] {
                     let assignment = BandAssignment {
-                        grid_rows: 0..count.max(padding),
+                        grid_rows: Range { start: 0, end: count.max(padding) },
                         padding,
                         band_above: if has_band_above { Some(0) } else { None },
                         band_below: if has_band_below { Some(1) } else { None },

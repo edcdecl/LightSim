@@ -1,6 +1,6 @@
 //! What every pixel is made of, and where the light is.
 
-use std::ops::Range;
+use std::range::Range;
 
 use super::light::Light;
 use super::object::{Material, Object};
@@ -108,7 +108,7 @@ impl Scene {
             match self.lights[row].last_mut() {
                 // pixels next to each other become one range
                 Some(columns) if columns.end == column => columns.end += 1,
-                _ => self.lights[row].push(column..column + 1),
+                _ => self.lights[row].push(Range { start: column, end: column + 1 }),
             }
         }
 
@@ -131,7 +131,7 @@ impl Scene {
         let mut covers_anything = false;
 
         for row in rows {
-            for column in columns.clone() {
+            for column in columns {
                 let (x, y) = (to_f64(column), to_f64(row));
 
                 if !shape.contains(x, y) {
