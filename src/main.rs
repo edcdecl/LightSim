@@ -16,6 +16,7 @@ use self::status::Status;
 mod args;
 mod object_spec;
 mod output;
+mod schedule_image;
 mod status;
 
 /// How many frames can be drawn, encoded or waiting to be written at once. More than this didn't help.
@@ -115,6 +116,19 @@ fn exit_code(errors: &[Error], is_interrupted: bool) -> u8 {
 fn main() -> ExitCode {
     let start = Instant::now();
     let (args, scene) = args::parse();
+
+    if let Some(path) = &args.dump_schedule {
+        let threads = args.threads.unwrap_or_else(Simulation::default_threads);
+        let schedule = light_sim::schedule(args.size, threads, args.batch.get());
+
+        return match schedule_image::write(path, &schedule) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                print(&format!("error: {error}\n"));
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     let errors = run(&args, &scene, start).unwrap_or_else(|error| vec![error]);
 

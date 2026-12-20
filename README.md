@@ -75,6 +75,7 @@ The formats are `png`, `ppm` and `raw`. `light-sim --help` explains all options 
 | `--exposure 0.001` | how quickly the picture gets brighter |
 | `--edge classic` | light that leaves on the left or right comes back on the other side, a row off, like in the original version. The default is `reflect` |
 | `--status` | prints the speed every half second |
+| `--dump-schedule schedule.png` | instead of simulating, draws how the threads split up the work of one frame |
 
 ### Objects
 

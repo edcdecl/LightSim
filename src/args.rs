@@ -1,6 +1,7 @@
 //! Command line parsing.
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ const MAX_MASS: f32 = 2.0;
 #[derive(Debug, Parser)]
 pub struct Args {
     /// Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET
-    #[arg(short, long = "output", value_name = "OUTPUT", required = true, long_help = spec::HELP)]
+    #[arg(short, long = "output", value_name = "OUTPUT", required_unless_present = "dump_schedule", long_help = spec::HELP)]
     pub outputs: Vec<Output>,
 
     /// Print lines like "frame=420 fps=390 time=1077" to stderr, with the time in milliseconds. SECONDS is the time
@@ -102,6 +103,13 @@ pub struct Args {
     /// What happens to light at the edges of the picture
     #[arg(long, value_enum, default_value_t = DEFAULT_SETTINGS.edge)]
     pub edge: Edge,
+
+    /// Instead of simulating, draw how the threads split up the work of one frame into this PNG file, and quit. Each thread has a
+    /// strip, with a row of pixels for each row of the picture that it works on, and time goes from left to right. Where a
+    /// row moves, it has the color of its step, and where it accelerates, a darker one. White columns are where threads wait
+    /// for each other. Gray rows belong to the thread, blue ones are copies of its neighbors' rows
+    #[arg(long, value_name = "FILE")]
+    pub dump_schedule: Option<PathBuf>,
 }
 impl Args {
     pub fn as_settings(&self) -> Settings {

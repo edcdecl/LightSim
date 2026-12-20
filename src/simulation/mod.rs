@@ -11,8 +11,9 @@ use spin::{Barrier, Mutex, RwLock};
 use self::band::{Band, Edges};
 use self::rows::BandRows;
 use self::scene::Scene;
-use self::schedule::MAX_PASS_STEPS;
-use self::settings::Settings;
+use self::schedule::{MAX_PASS_STEPS, PassScheduler};
+use self::schedule::Action;
+use self::settings::{Settings, Size};
 
 mod band;
 mod draw;
@@ -21,11 +22,95 @@ mod mass;
 pub mod object;
 mod rows;
 pub mod scene;
-mod schedule;
+pub(crate) mod schedule;
 pub mod settings;
 mod waves;
 
 const LIGHT_AMPLITUDE: f32 = 12.0;
+
+/// How the grid is split into bands, one for each thread.
+struct Layout {
+    /// Rows in each band, except that the last one can be shorter.
+    band_rows: usize,
+
+    /// The most steps in one pass, which is also how many rows of padding each band has.
+    pass_steps: usize,
+
+    bands: Vec<BandRows>,
+}
+impl Layout {
+    fn new(width: usize, height: usize, threads: NonZeroUsize) -> Self {
+        let band_rows = height.div_ceil(threads.get());
+        let band_count = height.div_ceil(band_rows);
+
+        // the last band can be shorter, and the copies can't reach past a band's direct neighbors
+        let last_band_rows = height - (band_count - 1) * band_rows;
+        let pass_steps = schedule::pass_steps(band_rows * width).min(last_band_rows);
+
+        let bands = (0..band_count)
+            .map(|index| {
+                let is_last = index == band_count - 1;
+
+                BandRows {
+                    count: if is_last { last_band_rows } else { band_rows },
+                    padding: pass_steps,
+                    has_band_above: index > 0,
+                    has_band_below: !is_last,
+                }
+            })
+            .collect();
+
+        Self { band_rows, pass_steps, bands }
+    }
+}
+
+/// What one thread does in a call to [`Simulation::advance`], for looking at.
+pub struct BandSchedule {
+    /// The first row of the grid that belongs to this band.
+    pub first_row: usize,
+
+    /// Rows that belong to this band.
+    pub rows: usize,
+
+    /// Rows of copies above and below. Outside of the grid, they're always zero.
+    pub padding: usize,
+
+    pub has_band_above: bool,
+    pub has_band_below: bool,
+
+    /// What it does in each pass, in order. Rows are counted from the first row of the padding above. Before each pass, all
+    /// threads wait for each other.
+    pub passes: Vec<Vec<Action>>,
+}
+
+/// Lists what each thread does in one call to [`Simulation::advance`] with this many steps. This function only works out the
+/// order, so it's fast and doesn't need a [`Simulation`].
+#[must_use]
+pub fn schedule(size: Size, threads: NonZeroUsize, steps: u32) -> Vec<BandSchedule> {
+    let width = size.width.get() as usize;
+    let height = size.height.get() as usize;
+
+    let Layout { band_rows, pass_steps, bands } = Layout::new(width, height, threads);
+
+    bands.iter()
+        .enumerate()
+        .map(|(index, rows)| {
+            let passes = (0..steps as usize)
+                .step_by(pass_steps)
+                .map(|first_step| PassScheduler::new(rows, pass_steps.min(steps as usize - first_step)).collect())
+                .collect();
+
+            BandSchedule {
+                first_row: index * band_rows,
+                rows: rows.count,
+                padding: rows.padding,
+                has_band_above: rows.has_band_above,
+                has_band_below: rows.has_band_below,
+                passes,
+            }
+        })
+        .collect()
+}
 
 pub struct Simulation {
     settings: Settings,
@@ -58,9 +143,13 @@ impl Simulation {
     /// Panics if the threads can't be started, or if the edge isn't supported yet.
     #[must_use]
     pub fn new(scene: &Scene, settings: Settings) -> Self {
-        let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
+        Self::with_threads(scene, Self::default_threads(), settings)
+    }
 
-        Self::with_threads(scene, threads, settings)
+    /// One thread for each physical core, which is what [`Simulation::new`] uses.
+    #[must_use]
+    pub fn default_threads() -> NonZeroUsize {
+        NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN)
     }
 
     /// Like [`Simulation::new`], but with at most this many threads. The result is the same for any number.
@@ -76,26 +165,10 @@ impl Simulation {
 
         let &Scene { width, height, .. } = scene;
 
-        let band_rows = height.div_ceil(threads.get());
-        let band_count = height.div_ceil(band_rows);
+        let Layout { band_rows, pass_steps, bands } = Layout::new(width, height, threads);
 
-        // the last band can be shorter, and the copies can't reach past a band's direct neighbors
-        let last_band_rows = height - (band_count - 1) * band_rows;
-        let pass_steps = schedule::pass_steps(band_rows * width).min(last_band_rows);
-
-        let bands: Box<[_]> = (0..band_count)
-            .map(|index| {
-                let is_last = index == band_count - 1;
-
-                let rows = BandRows {
-                    count: if is_last { last_band_rows } else { band_rows },
-                    padding: pass_steps,
-                    has_band_above: index > 0,
-                    has_band_below: !is_last,
-                };
-
-                Band::new(scene, index * band_rows, rows, settings.color_shifts)
-            })
+        let bands: Box<[_]> = bands.into_iter().enumerate()
+            .map(|(index, rows)| Band::new(scene, index * band_rows, rows, settings.color_shifts))
             .collect();
 
         let edges = bands

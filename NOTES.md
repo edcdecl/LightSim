@@ -168,6 +168,10 @@ scoped, so that a deadlock fails the test instead of hanging it.
 certain frame, then send the signal or close the pipe. That needs no guessing with `sleep`. Cases worth trying: nobody reads, the
 reader leaves early, `/dev/full`, a missing folder, Ctrl-C once and twice, and stderr itself being closed.
 
+**To look at the schedule**, `--dump-schedule schedule.png` draws what each thread does in one frame and quits, with the
+same `--size`, `--threads` and `--batch` as a real run. Each step is a diagonal line of dots, two rows behind the one before it.
+Small sizes are easier to read, like `--size 120x60 --threads 3`, enlarged.
+
 **To look at pictures**, draw one frame with many steps (`--frames 1 --batch 2000`), and put several next to each other with
 `ffmpeg`'s `tile` or `hstack` filter. Looking at them has shown problems that no test would have.
 

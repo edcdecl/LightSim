@@ -1,7 +1,8 @@
 #![warn(clippy::pedantic)]
 //! Simulates light as waves that pass through a glass disc.
 
-pub use self::simulation::Simulation;
+pub use self::simulation::schedule::Action;
+pub use self::simulation::{BandSchedule, Simulation, schedule};
 pub use self::simulation::light::Light;
 pub use self::simulation::scene::{Scene, SceneError};
 pub use self::simulation::object::{Material, Object, Point, Shape};
