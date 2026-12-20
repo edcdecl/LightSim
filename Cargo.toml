@@ -9,12 +9,14 @@ clap = { version = "4", features = ["derive"] }
 const-str = "1"
 crossbeam = "0.8"
 ctrlc = "3"
+image = "0.25"
 num_cpus = "1"
 parking_lot = "0.13"
 png = "0.18"
 rayon = "1"
 spin = "0.12"
 strum = { version = "0.28", features = ["derive"] }
+tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 triomphe = { version = "0.1", default-features = false, features = ["std"] }
