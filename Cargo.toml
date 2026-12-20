@@ -24,6 +24,19 @@ triomphe = { version = "0.1", default-features = false, features = ["std"] }
 [dev-dependencies]
 criterion = "0.8"
 
+# these don't have benchmarks of their own, and wouldn't understand the options of cargo bench
+[lib]
+bench = false
+
+[[bin]]
+name = "light-sim"
+path = "src/main.rs"
+bench = false
+
+[[bench]]
+name = "simulation"
+harness = false
+
 # only runs when asked for: cargo test --test reference
 [[test]]
 name = "reference"

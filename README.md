@@ -98,6 +98,9 @@ slower, at about 25 frames per second for 1920x1080.
 ```sh
 cargo test                   # quick tests
 cargo test --test reference  # compares with an image from the original C++ version
+
+# measures the speed, and compares it with the last time
+RUSTFLAGS="-C target-cpu=native" cargo bench
 ```
 
 That version is on the [`cxx`](https://github.com/edcdecl/LightSim/tree/cxx) branch.

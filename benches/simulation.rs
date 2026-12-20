@@ -1,0 +1,65 @@
+//! Measures the two slow parts of the simulation. Each run is compared with the one before it:
+//!
+//! RUSTFLAGS="-C target-cpu=native" cargo bench
+
+use std::hint::black_box;
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use light_sim::{DEFAULT_SETTINGS, Simulation, Size};
+
+/// Steps per frame, like the default of `--batch`.
+const BATCH: u32 = 16;
+
+/// The second one doesn't fit in the cache of most CPUs, so it's limited by the speed of the memory.
+const SIZES: [(u32, u32); 2] = [(800, 800), (1920, 1080)];
+
+/// Creates a simulation that's far enough for the light to be off and for waves to be everywhere.
+fn start(width: u32, height: u32, threads: Option<NonZeroUsize>) -> Simulation {
+    let size = Size {
+        width: NonZeroU32::new(width).unwrap(),
+        height: NonZeroU32::new(height).unwrap(),
+    };
+
+    let mut simulation = match threads {
+        Some(threads) => Simulation::with_threads(size, threads, DEFAULT_SETTINGS),
+        None => Simulation::new(size, DEFAULT_SETTINGS),
+    };
+
+    simulation.advance(1000);
+    simulation
+}
+
+/// One frame's worth of steps.
+fn advance(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("advance");
+
+    for (width, height) in SIZES {
+        let mut simulation = start(width, height, None);
+
+        group.throughput(Throughput::Elements(u64::from(width) * u64::from(height) * u64::from(BATCH)));
+        group.bench_function(BenchmarkId::from_parameter(format!("{width}x{height}")), |bencher| {
+            bencher.iter(|| simulation.advance(BATCH));
+        });
+    }
+}
+
+/// This also runs on one thread, where it's the easiest to see if the compiler stopped vectorizing it.
+fn render(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("render");
+
+    for (width, height) in SIZES {
+        for (name, threads) in [("one thread", Some(NonZeroUsize::MIN)), ("all cores", None)] {
+            let simulation = start(width, height, threads);
+            let mut pixels = vec![0; simulation.width() * simulation.height() * 3];
+
+            group.throughput(Throughput::Elements(u64::from(width) * u64::from(height)));
+            group.bench_function(BenchmarkId::new(name, format!("{width}x{height}")), |bencher| {
+                bencher.iter(|| simulation.render(black_box(&mut pixels)));
+            });
+        }
+    }
+}
+
+criterion_group!(benches, advance, render);
+criterion_main!(benches);
