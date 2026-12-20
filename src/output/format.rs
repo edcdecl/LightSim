@@ -72,6 +72,15 @@ impl OptionError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum Compression {
+    None,
+    Fastest,
+    Fast,
+    Balanced,
+    High,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PngFormat {
     compression: Compression,
@@ -122,15 +131,6 @@ impl PngFormat {
 
         to.write_all(&self.encoded)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
-pub enum Compression {
-    None,
-    Fastest,
-    Fast,
-    Balanced,
-    High,
 }
 
 /// Uncompressed, with a small header.
