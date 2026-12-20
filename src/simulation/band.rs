@@ -45,7 +45,9 @@ impl Band {
         let tint = materials[pixels(rows.own(), width)].iter().map(|material| material.tint).collect();
 
         let channels = array::from_fn(|color| {
-            let mass = materials.iter().map(|material| material.mass + color_shifts[color]).collect();
+            let mass: Vec<_> = materials.iter()
+                .map(|material| material.mass + color_shifts[color])
+                .collect();
 
             let has_absorption = materials.iter().any(|material| material.absorption[color] > 0.0);
 
@@ -55,7 +57,7 @@ impl Band {
                 None
             };
 
-            Channel::new(width, &rows, mass, remaining_speed)
+            Channel::new(width, &rows, &mass, remaining_speed)
         });
 
         Self {

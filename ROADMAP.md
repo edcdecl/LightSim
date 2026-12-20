@@ -7,10 +7,12 @@ Pictures don't have to stay the same bit for bit, as long as they look about the
 - [x] Temporal blocking: run several steps on a few rows at a time while they're still in the cache. This more than doubled
       the speed at 1920x1080, and made it over 5 times as fast at 3840x2160
 - [x] Try ways to store `mass` in less memory than a float for each pixel. The results are in `NOTES.md`, and the palette won
-- [ ] Palette: up to 8 masses for each row, and a byte per pixel that says which one it has. AVX2 only, through
+- [x] Palette: up to 8 masses for each row, and a byte per pixel that says which one it has. AVX2 only, through
       `fearless_simd`. Rows with more masses, and CPUs without AVX2, keep the array
-- [ ] Add a scene with many objects to `cargo bench`
-- [ ] Measure `pass_steps()` again, because longer passes may fit into the cache
+- [x] Add a scene with many objects to `cargo bench`
+- [x] Use `spin`'s fair lock, so that threads can't get stuck at the barrier. It's also faster for small pictures
+- [ ] Measure `pass_steps()` again. Rows take less memory now, so longer passes may fit into the cache, and meeting at the barrier
+      is cheaper, which is good for short ones. Also check if it should depend on the width, and not only on the rows
 
 ## 2. Saving and resuming
 
@@ -42,6 +44,9 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [x] README: remove the black strip from the double slit, and make both pictures with lights and objects again if they change
 - [x] Parse `--edge bye|wrap|classic|reflect`. `reflect` is the default until `bye` works, and the ones that
       don't work yet are errors
+- [ ] An extra pixel at each end of every row of heights. The edge setting only decides what goes in there, just before a row
+      is accelerated, so `accelerate_row()` no longer does the first and last pixel again, and `RowMass::accelerate_pixel()` can
+      go. `RowHeights` gets a constructor at the same time. Measure it, because rows no longer start at aligned addresses
 - [ ] `wrap`: light comes back on the opposite edge, in the same row or column. The first and last band become neighbors
 - [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
 - [ ] Make `bye` the default, with new pictures and checksums
@@ -60,6 +65,12 @@ long line. The C++ version does this too. It was hard to see until lights could 
 ## Maybe later
 
 - [ ] Store `remaining_speed` like `mass`
+- [ ] Palettes with more than 8 masses, for scenes with many kinds of glass in a row. `Avx2Palette` and its loop get a const
+      generic for the number of registers: look up the index in each one, and blend the results. Each number needs a variant in
+      `Storage`, so only 1, 2 and 4, for 8, 16 and 32 masses. Measure when the array is faster. Gather has no limit, but it's
+      slow and needs `unsafe`
+- [ ] Palettes for other CPUs, with a type like `Avx2Palette` and a loop for each: NEON, and AVX-512, which could look up 16
+      masses instead of 8. Both need a computer to measure them on
 - [ ] Resume at a different size, as more or less room around the same scene
 - [ ] More image formats: JPEG, WebP, TIFF, BMP and QOI
 - [ ] Read format options like `compression=` with `serde` once there are more than a few
@@ -89,7 +100,8 @@ light-sim | imgtee out/{:05}.png frames.tar '|ffplay -'
 
 How everything works, how to check and measure changes, and what was learned along the way is in `NOTES.md`.
 
-**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `bytemuck` is for saving, and `tempfile` can go. `image` should only get the formats that are needed.
+**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `bytemuck` is for saving, and
+`tempfile` can go. `image` should only get the formats that are needed.
 
 ## Decided against
 

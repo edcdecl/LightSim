@@ -223,10 +223,7 @@ fn parse_size(text: &str) -> Result<Size, ValueError> {
     let side = |text: &str| text.parse().map_err(|_| ValueError::InvalidSize);
 
     match text.split_once(['x', 'X']) {
-        Some((width, height)) => Ok(Size {
-            width: side(width)?,
-            height: side(height)?,
-        }),
+        Some((width, height)) => Ok(Size::new(side(width)?, side(height)?)),
 
         None => side(text).map(Size::square),
     }
@@ -339,16 +336,9 @@ mod tests {
 
     #[test]
     fn sizes() {
-        let size = |width: u32, height: u32| {
-            Ok(Size {
-                width: width.try_into().unwrap(),
-                height: height.try_into().unwrap(),
-            })
-        };
-
-        assert_eq!(parse_size("800"), size(800, 800));
-        assert_eq!(parse_size("1920x1080"), size(1920, 1080));
-        assert_eq!(parse_size("1X2"), size(1, 2));
+        assert_eq!(parse_size("800"), Ok(Size::from_u32(800, 800)));
+        assert_eq!(parse_size("1920x1080"), Ok(Size::from_u32(1920, 1080)));
+        assert_eq!(parse_size("1X2"), Ok(Size::from_u32(1, 2)));
 
         for text in ["", "x", "0", "800x", "x600", "0x600", "800x0", "1x2x3", "-1", "800 x 600"] {
             assert_eq!(parse_size(text), Err(ValueError::InvalidSize), "{text}");

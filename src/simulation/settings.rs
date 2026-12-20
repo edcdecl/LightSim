@@ -84,11 +84,31 @@ pub struct Size {
 }
 impl Size {
     #[must_use]
+    pub const fn new(width: NonZeroU32, height: NonZeroU32) -> Self {
+        Self { width, height }
+    }
+
+    /// # Panics
+    ///
+    /// Panics if the width or height is 0. [`Size::try_from_u32`] doesn't.
+    #[must_use]
+    pub const fn from_u32(width: u32, height: u32) -> Self {
+        Self::try_from_u32(width, height).expect("the width and height can't be 0")
+    }
+
+    /// Returns `None` if the width or height is 0.
+    #[must_use]
+    pub const fn try_from_u32(width: u32, height: u32) -> Option<Self> {
+        let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+            return None;
+        };
+
+        Some(Self::new(width, height))
+    }
+
+    #[must_use]
     pub const fn square(side: NonZeroU32) -> Self {
-        Self {
-            width: side,
-            height: side,
-        }
+        Self::new(side, side)
     }
 
     /// Left, top and side of the largest square that fits in the middle.

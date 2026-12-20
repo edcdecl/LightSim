@@ -14,12 +14,15 @@ num_cpus = "1"
 parking_lot = "0.13"
 png = "0.18"
 rayon = "1"
-spin = "0.12"
+spin = { version = "0.12", features = ["use_ticket_mutex"] }
 strum = { version = "0.28", features = ["derive"] }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 triomphe = { version = "0.1", default-features = false, features = ["std"] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+fearless_simd = "1"
 
 [dev-dependencies]
 core_affinity = "0.8"

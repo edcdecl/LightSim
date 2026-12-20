@@ -3,11 +3,10 @@
 //! This doesn't run with the other tests. To run it: `cargo test --test reference`
 
 use std::io::Cursor;
-use std::num::NonZeroU32;
 
 use light_sim::{DEFAULT_SETTINGS, Edge, Material, Scene, Settings, Simulation, Size};
 
-const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
+const SIZE: Size = Size::from_u32(200, 200);
 
 /// The light has been off for a while by now.
 const STEPS: u32 = 464;

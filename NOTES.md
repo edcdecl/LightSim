@@ -227,11 +227,28 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   | Circles, 4 pixels wide | +27 / +25% | -19 / -17% | -19 / -19% |
   | Rows with 5 masses | -17 / -17% | -1 / -1% | -21 / -20% |
 
-  The palette is the only one that helps in all of them. At 3840x2160 with runs of about 4 pixels, it was 24% and 6% slower in
-  two noisy measurements, which still has to be checked.
+  The palette is the only one that helps in all of them, so that's what `mass/` does. Rows with more than 8 masses still use
+  the array. The finished version, compared to the array, for scenes with up to 8 masses in a row, in two rounds:
+
+  | Size | `target-cpu=native` | Normal build |
+  |---|---|---|
+  | 800x50, 1 thread | -17 to +1% | -25 to -21% |
+  | 800x800 | -11 to +2% | -19 to -15% |
+  | 1920x1080 | -27 to -20% | -27 to -22% |
+  | 3840x2160 | -15 to -5% | -16 to -3% |
+
+  Normal builds gain more on small grids because the palette always uses AVX2, and the array only does with the right flags.
+- **`Avx2Palette` proves that the CPU has AVX2**, because its `f32x8<Avx2>` can't be made without it. So nothing has to be checked
+  while simulating, and a palette can't exist on a CPU that would crash. `RowMass` hides how the masses are stored.
 - Longer passes mean more overlap between bands. 8 steps were 16% *slower* at 800x800, where each band has 50 rows. See
   `pass_steps()`.
 - Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.
+- **`spin` needs its `use_ticket_mutex` feature.** Threads that wait at its barrier keep taking a lock, and the last one needs the
+  same lock to arrive. Without a fair lock, it sometimes hardly got a turn: debug builds with 16 threads got stuck for many
+  seconds in about a third of the runs. The fair lock also takes 41% less time at 100x100 and 16% less at 400x400. From 800x800
+  up, there's no clear difference. The downside is that more threads than CPUs are even slower: 40 threads
+  on 32 CPUs took 8.5 seconds instead of 1.7.
+- Other barriers that were tried: `std`'s and `hurdles` also work. `usync`'s got stuck and gave wrong pictures.
 - `rayon`'s parallel iterators were slower than a single thread here: two loops per step that take less than 0.1 ms each are
   too short for handing out work. `orx-parallel` was better, but the barrier was twice as fast as that.
 - Drawing is about 3% of a frame. Encoding PNGs with `fast` takes about as long as simulating. `balanced` takes up to 30 times as
@@ -244,7 +261,7 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   float from 0 to 255, which was checked for all of them.
 - Once, naming the threads made `render()` almost 3 times slower, without touching it: the crate was split into compile units
   differently. `codegen-units = 1` prevents that. Keep it.
-- `accelerate_row()` runs its loop over the whole row, and then does the first and last pixel again if the edge isn't `Classic`.
+- `accelerate_row()` first accelerates the whole row, and then does the first and last pixel again if the edge isn't `Classic`.
   Leaving them out of the loop was 3-11% slower at widths from 800 to 3840, and up to 25% at 33.
 - Cut slices to the same length before a loop, so that the bounds checks disappear.
 - To look at the assembly: `cargo rustc --release --lib -- --emit asm`. Instructions that end in `ps` with `ymm` registers are
@@ -293,6 +310,8 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   chains where a loop is clearer.
 - For SIMD that the compiler can't do by itself: `fearless_simd` first, then intrinsics by hand, and `wide` only as a last
   resort.
+- Long lines of code are better than lines that are wrapped by hand. Only chains are split: each call that really changes the
+  output, like `map()`, gets its own line, and `iter()` or `enumerate()` can stay on the line before.
 - Newtypes for things with a meaning, and errors with `thiserror`, never strings.
 - `Arc` is `triomphe`'s, mutexes that can wait are `parking_lot`'s. Handles are called `...Ref`, and so are their variables.
 - If a method doesn't use `self`, it's an associated function. Trait bounds also go on the struct.

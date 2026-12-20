@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use super::mass::{RowHeights, RowMass};
 use super::rows::{BandRows, pixels};
 use super::schedule::{Action, PassScheduler};
 use super::settings::Edge;
@@ -35,8 +36,8 @@ impl Waves {
 pub struct Channel {
     pub waves: Waves,
 
-    /// How strongly each pixel is pulled. Like the waves, this includes the padding.
-    mass: Box<[f32]>,
+    /// How strongly each pixel is pulled, for each row. Like the waves, this includes the padding.
+    mass: Box<[RowMass]>,
 
     /// How much of its speed each pixel keeps in every step, if there's anything here that absorbs light.
     remaining_speed: Option<Box<[f32]>>,
@@ -45,10 +46,12 @@ pub struct Channel {
     pub accumulated_light: Box<[f32]>,
 }
 impl Channel {
-    pub fn new(width: usize, rows: &BandRows, mass: Box<[f32]>, remaining_speed: Option<Box<[f32]>>) -> Self {
+    pub fn new(width: usize, rows: &BandRows, mass: &[f32], remaining_speed: Option<Box<[f32]>>) -> Self {
         Self {
             waves: Waves::new(width, rows.total()),
-            mass,
+            mass: mass.chunks(width)
+                .map(RowMass::new)
+                .collect(),
             remaining_speed,
             accumulated_light: vec![0.0; width * rows.count].into(),
         }
@@ -120,34 +123,34 @@ impl Channel {
         let Waves { width, height, velocity } = &mut self.waves;
         let width = *width;
 
+        let mass = &self.mass[row];
         let row = pixels(row..row + 1, width);
         let start = row.start;
 
-        // equal lengths let the compiler drop the bounds checks and vectorize the loop
-        let velocity = &mut velocity[row.clone()][..width];
-        let mass = &self.mass[row][..width];
-        let left = &height[start - 1..][..width];
-        let right = &height[start + 1..][..width];
-        let upper = &height[start - width..][..width];
-        let lower = &height[start + width..][..width];
-        let height = &height[start..][..width];
+        let velocity = &mut velocity[row];
 
-        let accelerated = |velocity: f32, i: usize, left: f32, right: f32| {
-            let average = (left + right + upper[i] + lower[i]) / 4.0;
-            velocity + (average - height[i]) * mass[i]
+        let heights = RowHeights {
+            left: &height[start - 1..][..width],
+            right: &height[start + 1..][..width],
+            upper: &height[start - width..][..width],
+            lower: &height[start + width..][..width],
+            own: &height[start..][..width],
         };
 
         let last = width - 1;
         let (first_velocity, last_velocity) = (velocity[0], velocity[last]);
 
-        for i in 0..width {
-            velocity[i] = accelerated(velocity[i], i, left[i], right[i]);
-        }
+        mass.accelerate_row(velocity, &heights);
 
         // In memory, the last pixel of the row above is left of the first one, and the first pixel of the row below is right of
-        // the last one, so the loop does what `Edge::Classic` needs. Doing these two again keeps the loop simple and vectorized.
+        // the last one, so this does what `Edge::Classic` needs. Doing these two again keeps the loops simple and vectorized.
         if edge != Edge::Classic {
-            let (right_of_first, left_of_last) = if last == 0 { (0.0, 0.0) } else { (right[0], left[last]) };
+            let accelerated = |velocity: f32, i: usize, left: f32, right: f32| {
+                let neighbors = [left, right, heights.upper[i], heights.lower[i]];
+                mass.accelerate_pixel(i, velocity, heights.own[i], neighbors)
+            };
+
+            let (right_of_first, left_of_last) = if last == 0 { (0.0, 0.0) } else { (heights.right[0], heights.left[last]) };
 
             velocity[0] = accelerated(first_velocity, 0, 0.0, right_of_first);
             velocity[last] = accelerated(last_velocity, last, left_of_last, 0.0);

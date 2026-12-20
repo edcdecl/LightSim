@@ -156,10 +156,7 @@ mod tests {
     use super::super::object::{Point, Shape};
     use super::*;
 
-    const SIZE: Size = Size {
-        width: std::num::NonZeroU32::new(40).unwrap(),
-        height: std::num::NonZeroU32::new(30).unwrap(),
-    };
+    const SIZE: Size = Size::from_u32(40, 30);
 
     const MIRROR: Material = Material {
         absorption: [1.0; 3],

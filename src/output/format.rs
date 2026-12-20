@@ -173,10 +173,7 @@ mod tests {
     const PIXELS: &[u8] = b"abcdefghijklmnopqr";
 
     fn write(format: &ImageFormat) -> Vec<u8> {
-        let size = Size {
-            width: 3.try_into().unwrap(),
-            height: 2.try_into().unwrap(),
-        };
+        let size = Size::from_u32(3, 2);
 
         let mut frame = FramePool::new(1, size).take().unwrap();
         frame.pixels_mut().copy_from_slice(PIXELS);

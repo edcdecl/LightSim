@@ -17,6 +17,7 @@ use self::settings::Settings;
 mod band;
 mod draw;
 pub mod light;
+mod mass;
 pub mod object;
 mod rows;
 pub mod scene;
@@ -227,15 +228,8 @@ mod tests {
         ..DEFAULT_SETTINGS
     };
 
-    fn size(width: u32, height: u32) -> Size {
-        Size {
-            width: width.try_into().unwrap(),
-            height: height.try_into().unwrap(),
-        }
-    }
-
     fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<[u8; 3]> {
-        draw_scene(&Scene::with_disc(size(width, height), Material::GLASS), threads, steps)
+        draw_scene(&Scene::with_disc(Size::from_u32(width, height), Material::GLASS), threads, steps)
     }
 
     fn draw_scene(scene: &Scene, threads: usize, steps: u32) -> Vec<[u8; 3]> {
@@ -291,7 +285,7 @@ mod tests {
 
     #[test]
     fn batches_do_not_change_the_result() {
-        let scene = Scene::with_disc(size(30, 50), Material::GLASS);
+        let scene = Scene::with_disc(Size::from_u32(30, 50), Material::GLASS);
 
         let draw = |batches: &[u32]| {
             let mut simulation = Simulation::with_threads(&scene, 3.try_into().unwrap(), SETTINGS);
@@ -325,7 +319,7 @@ mod tests {
 
     /// The sum of each color behind the wall.
     fn light_behind(objects: &[Object]) -> [u32; 3] {
-        let scene = Scene::new(size(SIDE, SIDE), objects, &[Light::default_for(size(SIDE, SIDE))]).unwrap();
+        let scene = Scene::new(Size::from_u32(SIDE, SIDE), objects, &[Light::default_for(Size::from_u32(SIDE, SIDE))]).unwrap();
         let mut sums = [0; 3];
 
         for pixel in &draw_scene(&scene, 3, 150)[50 * SIDE as usize..] {
@@ -341,7 +335,7 @@ mod tests {
     fn direction_of_the_light_does_not_matter() {
         let draw = |from: [f64; 2], to: [f64; 2]| {
             let [from, to] = [from, to].map(|[x, y]| Point { x, y });
-            let scene = Scene::new(size(SIDE, SIDE), &[], &[Light { from, to }]).unwrap();
+            let scene = Scene::new(Size::from_u32(SIDE, SIDE), &[], &[Light { from, to }]).unwrap();
 
             draw_scene(&scene, 3, 35)
         };
@@ -387,11 +381,11 @@ mod tests {
         };
 
         for width in [1, 2, 3, 4, 9, 33] {
-            let scene = Scene::new(size(width, HEIGHT), &[], &lights(width, 0)).unwrap();
+            let scene = Scene::new(Size::from_u32(width, HEIGHT), &[], &lights(width, 0)).unwrap();
 
             let wide = MIRROR_WIDTH + width + MIRROR_WIDTH;
             let mirrors = [mirror(MIRROR_WIDTH / 2), mirror(wide - MIRROR_WIDTH / 2)];
-            let wide_scene = Scene::new(size(wide, HEIGHT), &mirrors, &lights(width, MIRROR_WIDTH)).unwrap();
+            let wide_scene = Scene::new(Size::from_u32(wide, HEIGHT), &mirrors, &lights(width, MIRROR_WIDTH)).unwrap();
 
             let expected: Vec<[u8; 3]> = draw_with(settings, &wide_scene, 1, 100)
                 .chunks(wide as usize)
@@ -424,7 +418,7 @@ mod tests {
         };
 
         let light = Light::point(Point { x: 5.0, y: 50.0 });
-        let scene = Scene::new(size(SIDE, SIDE), &[wall], &[light]).unwrap();
+        let scene = Scene::new(Size::from_u32(SIDE, SIDE), &[wall], &[light]).unwrap();
 
         let is_dark_on_the_right = |edge: Edge| {
             let settings = Settings { edge, ..SETTINGS };
@@ -458,6 +452,27 @@ mod tests {
         assert!(green.max(blue) < red / 10, "{red} {green} {blue}");
     }
 
+    /// The upper rows have too many different masses for a palette, and the others don't.
+    #[test]
+    fn many_masses_do_not_change_with_threads() {
+        let objects: Vec<_> = (0..12_u8)
+            .map(|i| Object {
+                shape: Shape::rectangle(Point { x: 5.0 + f64::from(i) * 8.0, y: 20.0 }, 8.0, 40.0),
+                material: Material {
+                    mass: 0.6 + f32::from(i) * 0.05,
+                    ..Material::GLASS
+                },
+            })
+            .collect();
+
+        let scene = Scene::new(Size::from_u32(SIDE, SIDE), &objects, &[Light::default_for(Size::from_u32(SIDE, SIDE))]).unwrap();
+        let expected = draw_scene(&scene, 1, 200);
+
+        for threads in [2, 3, 7, 16] {
+            assert!(draw_scene(&scene, threads, 200) == expected, "{threads} threads");
+        }
+    }
+
     #[test]
     fn threads_do_not_change_objects() {
         let mut objects = vec![wall([0.1, 0.0, 1.0])];
@@ -473,7 +488,7 @@ mod tests {
             to: Point { x: 95.0, y: 90.0 },
         };
 
-        let scene = Scene::new(size(SIDE, SIDE), &objects, &[Light::default_for(size(SIDE, SIDE)), light]).unwrap();
+        let scene = Scene::new(Size::from_u32(SIDE, SIDE), &objects, &[Light::default_for(Size::from_u32(SIDE, SIDE)), light]).unwrap();
         let expected = draw_scene(&scene, 1, 200);
 
         for threads in [2, 3, 7, 16] {
