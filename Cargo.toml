@@ -22,6 +22,7 @@ thiserror = "2"
 triomphe = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+core_affinity = "0.8"
 criterion = "0.8"
 
 [profile.release]

@@ -4,6 +4,7 @@
 
 use std::hint::black_box;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::thread;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use light_sim::{DEFAULT_SETTINGS, Simulation, Size};
@@ -30,6 +31,22 @@ fn start(width: u32, height: u32, threads: Option<NonZeroUsize>) -> Simulation {
     simulation
 }
 
+/// Creates a simulation with a single thread that always stays on the same core. Some cores are faster than others, which makes
+/// up to 12% difference from one run to the next.
+fn start_on_one_core(width: u32, height: u32) -> Simulation {
+    let create = || {
+        // the first core is often busy with other things
+        if let Some(&core) = core_affinity::get_core_ids().unwrap_or_default().get(4) {
+            core_affinity::set_for_current(core);
+        }
+
+        start(width, height, Some(NonZeroUsize::MIN))
+    };
+
+    // the simulation's thread stays on the core of the thread that creates it, so this doesn't affect anything else
+    thread::scope(|scope| scope.spawn(create).join().unwrap())
+}
+
 /// One frame's worth of steps.
 fn advance(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("advance");
@@ -42,6 +59,18 @@ fn advance(criterion: &mut Criterion) {
             bencher.iter(|| simulation.advance(BATCH));
         });
     }
+
+    // as many rows as each of 16 threads gets at 800x800. This one can show small differences, because it doesn't depend on
+    // other threads, or on which core it happens to run on
+    let (width, height) = (800, 50);
+
+    let mut simulation = start_on_one_core(width, height);
+
+    group.throughput(Throughput::Elements(u64::from(width) * u64::from(height) * u64::from(BATCH)));
+
+    group.bench_function(BenchmarkId::new("one thread", format!("{width}x{height}")), |bencher| {
+        bencher.iter(|| simulation.advance(BATCH));
+    });
 }
 
 /// This also runs on one thread, where it's the easiest to see if the compiler stopped vectorizing it.
