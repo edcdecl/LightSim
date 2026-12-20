@@ -77,12 +77,16 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
 
         writers.send(&frame_ref);
 
-        if let Some(line) = status.as_mut().and_then(|status| status.update(frame_ref.index, frame_ref.time)) {
+        if let Some(status) = &mut status
+            && let Some(line) = status.update(frame_ref.index, frame_ref.time)
+        {
             print(&line);
         }
     }
 
-    if let Some(line) = status.as_mut().and_then(Status::finish) {
+    if let Some(status) = &mut status
+        && let Some(line) = status.finish()
+    {
         print(&line);
     }
 

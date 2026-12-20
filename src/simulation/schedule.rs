@@ -26,7 +26,8 @@ pub enum Action {
     Accelerate { row: usize },
 }
 
-/// Runs several steps in a single sweep over the rows, so that a row is still in the cache when the next step needs it.
+/// Lists what to do in one pass, in order. A pass runs several steps in a single sweep over the rows, so that a row is still in
+/// the cache when the next step needs it.
 ///
 /// Each step follows two rows behind the one before it, which is as close as it can be. A row can be accelerated once the rows
 /// around it have moved, and only then can the next step move it:
@@ -40,27 +41,72 @@ pub enum Action {
 ///
 /// The copies of other bands' rows get outdated from the outside in, by one row per step, because the rows next to them are
 /// missing. Each step leaves out the rows that the steps after it don't need anymore.
-pub fn schedule(rows: &BandRows, steps: usize) -> impl Iterator<Item = Action> {
-    let first_front = rows.with_margin(steps).start;
-    let last_front = rows.own().end + 2 * (steps - 1);
+pub struct PassScheduler<'a> {
+    rows: &'a BandRows,
+    steps: usize,
 
-    (first_front..=last_front).flat_map(move |front| {
-        (0..steps).flat_map(move |step| {
-            let steps_after = steps - 1 - step;
-            let row = front.checked_sub(2 * step);
-            let row_behind = front.checked_sub(2 * step + 1);
+    /// The row of the first step. The other steps are behind it.
+    front: usize,
+    last_front: usize,
 
-            let moves = row
-                .filter(|row| rows.with_margin(steps_after + 1).contains(row))
-                .map(|row| Action::Move { row, step });
+    step: usize,
 
-            let accelerates = row_behind
-                .filter(|row| rows.with_margin(steps_after).contains(row))
-                .map(|row| Action::Accelerate { row });
+    /// Comes before anything else, if a step has two actions.
+    next: Option<Action>,
+}
+impl<'a> PassScheduler<'a> {
+    pub fn new(rows: &'a BandRows, steps: usize) -> Self {
+        Self {
+            rows,
+            steps,
+            front: rows.with_margin(steps).start,
+            last_front: rows.own().end + 2 * (steps - 1),
+            step: 0,
+            next: None,
+        }
+    }
+}
+impl Iterator for PassScheduler<'_> {
+    type Item = Action;
 
-            moves.into_iter().chain(accelerates)
-        })
-    })
+    fn next(&mut self) -> Option<Action> {
+        if let Some(action) = self.next.take() {
+            return Some(action);
+        }
+
+        while self.front <= self.last_front {
+            let step = self.step;
+            let row = self.front.checked_sub(2 * step);
+
+            self.step += 1;
+
+            if self.step == self.steps {
+                self.step = 0;
+                self.front += 1;
+            }
+
+            // some steps are so far behind that they haven't started yet
+            let Some(row) = row else {
+                continue;
+            };
+
+            let steps_after = self.steps - 1 - step;
+
+            if row > 0 && self.rows.with_margin(steps_after).contains(&(row - 1)) {
+                self.next = Some(Action::Accelerate { row: row - 1 });
+            }
+
+            if self.rows.with_margin(steps_after + 1).contains(&row) {
+                return Some(Action::Move { row, step });
+            }
+
+            if let Some(action) = self.next.take() {
+                return Some(action);
+            }
+        }
+
+        None
+    }
 }
 
 #[cfg(test)]
@@ -75,7 +121,7 @@ mod tests {
         let mut moved = vec![0; rows.total()];
         let mut accelerated = vec![0; rows.total()];
 
-        for action in schedule(rows, steps) {
+        for action in PassScheduler::new(rows, steps) {
             match action {
                 Action::Move { row, step } => {
                     assert!(grid.contains(&row), "{action:?} is outside of the grid");

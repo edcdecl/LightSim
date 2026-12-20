@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::rows::{BandRows, pixels};
-use super::schedule::{Action, schedule};
+use super::schedule::{Action, PassScheduler};
 
 /// How high the waves are at each pixel, and how fast that's changing.
 pub struct Waves {
@@ -63,7 +63,7 @@ impl Channel {
         light_heights: &[Option<f32>],
         exposure: f32,
     ) {
-        for action in schedule(rows, light_heights.len()) {
+        for action in PassScheduler::new(rows, light_heights.len()) {
             match action {
                 Action::Move { row, step } => {
                     if let (Some(light), Some(light_height)) = (light, light_heights[step])

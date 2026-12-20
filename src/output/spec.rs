@@ -144,7 +144,11 @@ fn split_format(text: &str) -> Option<(&str, &str)> {
     let (format, target) = (&text[..colon], &text[colon + 1..]);
     let name = format.split(',').next()?;
 
-    (name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some((format, target))
+    if name.len() > 1 && name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        Some((format, target))
+    } else {
+        None
+    }
 }
 
 fn split_option(option: &str) -> Result<(&str, &str), OutputError> {

@@ -180,8 +180,13 @@ impl Simulation {
     /// How high the light source is, or `None` once it's off.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn light_height(&self, step: u64) -> Option<f32> {
-        (step < u64::from(self.settings.light_steps))
-            .then(|| (step as f64 * TAU / self.settings.light_period).sin() as f32 * LIGHT_AMPLITUDE)
+        if step >= u64::from(self.settings.light_steps) {
+            return None;
+        }
+
+        let angle = step as f64 * TAU / self.settings.light_period;
+
+        Some(angle.sin() as f32 * LIGHT_AMPLITUDE)
     }
 
     /// Draws the light accumulated so far as red, green and blue bytes for each pixel, row by row from

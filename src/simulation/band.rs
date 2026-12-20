@@ -23,14 +23,20 @@ impl Band {
     pub fn new(scene: &Scene, first_row: usize, rows: BandRows, settings: &Settings) -> Self {
         let width = scene.width;
 
-        let glass: Vec<bool> = (0..rows.total())
-            .flat_map(|row| {
-                // it doesn't matter what's outside of the grid
-                let row = (first_row + row).checked_sub(rows.padding).filter(|&row| row < scene.height);
+        // outside of the grid, it doesn't matter what this is
+        let mut glass = vec![false; width * rows.total()];
 
-                (0..width).map(move |column| row.is_some_and(|row| scene.is_glass(row, column)))
-            })
-            .collect();
+        for (row, pixels) in glass.chunks_mut(width).enumerate() {
+            let Some(grid_row) = (first_row + row).checked_sub(rows.padding) else {
+                continue;
+            };
+
+            if grid_row < scene.height {
+                for (column, is_glass) in pixels.iter_mut().enumerate() {
+                    *is_glass = scene.is_glass(grid_row, column);
+                }
+            }
+        }
 
         let channels = settings.color_shifts.map(|color_shift| {
             let mass = glass
@@ -41,13 +47,14 @@ impl Band {
             Channel::new(width, &rows, mass)
         });
 
-        let light = (scene.light_row + rows.padding)
-            .checked_sub(first_row)
-            .filter(|&row| row < rows.total())
-            .map(|row| LightSource {
+        let light = match (scene.light_row + rows.padding).checked_sub(first_row) {
+            Some(row) if row < rows.total() => Some(LightSource {
                 row,
                 columns: scene.light_columns.clone(),
-            });
+            }),
+
+            _ => None,
+        };
 
         Self {
             width,

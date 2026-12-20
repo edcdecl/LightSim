@@ -163,32 +163,47 @@ fn parse_size(text: &str) -> Result<Size, ValueError> {
 }
 
 fn parse_interval(text: &str) -> Result<Duration, ValueError> {
-    text.parse()
-        .ok()
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .ok_or(ValueError::InvalidInterval)
+    if let Ok(seconds) = text.parse()
+        && let Ok(interval) = Duration::try_from_secs_f64(seconds)
+    {
+        Ok(interval)
+    } else {
+        Err(ValueError::InvalidInterval)
+    }
 }
 
 fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, ValueError> {
-    text.parse()
-        .ok()
-        .filter(|&value: &T| value > T::default() && value.into().is_finite())
-        .ok_or(ValueError::NotPositive)
+    match text.parse::<T>() {
+        Ok(value) if value > T::default() && value.into().is_finite() => Ok(value),
+        _ => Err(ValueError::NotPositive),
+    }
 }
 
 fn parse_tint(text: &str) -> Result<f32, ValueError> {
-    text.parse()
-        .ok()
-        .filter(|tint| (0.0..=255.0).contains(tint))
-        .ok_or(ValueError::InvalidTint)
+    match text.parse() {
+        Ok(tint) if (0.0..=255.0).contains(&tint) => Ok(tint),
+        _ => Err(ValueError::InvalidTint),
+    }
 }
 
 fn parse_color_shifts(text: &str) -> Result<[f32; 3], ValueError> {
-    text.split(',')
-        .map(|shift| shift.trim().parse().ok().filter(|shift: &f32| shift.is_finite()))
-        .collect::<Option<Vec<_>>>()
-        .and_then(|shifts| shifts.try_into().ok())
-        .ok_or(ValueError::InvalidColorShifts)
+    let mut shifts = [0.0; 3];
+    let mut parts = text.split(',');
+
+    for shift in &mut shifts {
+        let part = parts.next().ok_or(ValueError::InvalidColorShifts)?;
+
+        *shift = match part.trim().parse::<f32>() {
+            Ok(value) if value.is_finite() => value,
+            _ => return Err(ValueError::InvalidColorShifts),
+        };
+    }
+
+    if parts.next().is_some() {
+        return Err(ValueError::InvalidColorShifts);
+    }
+
+    Ok(shifts)
 }
 
 /// Parses the command line, or exits with a message if there's a problem with it.
@@ -293,6 +308,8 @@ mod tests {
             ["--light-period", "inf"],
             ["--glass-tint", "256"],
             ["--color-shifts", "1,2"],
+            ["--color-shifts", "0,0,0,0"],
+            ["--color-shifts", "0,nan,0"],
         ] {
             assert!(
                 Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments)).is_err(),
