@@ -1,0 +1,297 @@
+//! The grid is divided into bands of rows, one for each thread. Each has copies of the rows around it, so that it can run
+//! several steps before the threads have to wait for each other and update the copies.
+
+use std::array;
+use std::f64::consts::TAU;
+use std::num::NonZeroUsize;
+
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
+use spin::{Barrier, Mutex, RwLock};
+
+use self::band::{Band, Edges};
+use self::rows::BandRows;
+use self::scene::Scene;
+use self::schedule::MAX_PASS_STEPS;
+use self::settings::{Settings, Size};
+
+mod band;
+mod draw;
+mod rows;
+mod scene;
+mod schedule;
+pub mod settings;
+mod waves;
+
+const LIGHT_AMPLITUDE: f32 = 12.0;
+
+pub struct Simulation {
+    settings: Settings,
+
+    width: usize,
+    height: usize,
+
+    /// One per thread.
+    bands: Box<[Mutex<Band>]>,
+
+    /// Rows in each band, except that the last one can be shorter.
+    band_rows: usize,
+
+    /// Two sets for each band, used on alternating passes: while one is being written for the next pass,
+    /// neighbors may still be reading the other.
+    edges: Box<[[RwLock<Edges>; 2]]>,
+
+    /// The most steps that can be run in one pass.
+    pass_steps: usize,
+
+    pool: ThreadPool,
+
+    steps: u64,
+}
+impl Simulation {
+    /// Creates a simulation that uses one thread for each physical core.
+    ///
+    /// The glass and the light are laid out in the largest square that fits in the middle of the grid.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the threads can't be started.
+    #[must_use]
+    pub fn new(size: Size, settings: Settings) -> Self {
+        let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
+
+        Self::with_threads(size, threads, settings)
+    }
+
+    /// Like [`Simulation::new`], but with at most this many threads. The result is the same for any number.
+    ///
+    /// Threads wait for each other by spinning, so using more than there are CPUs is very slow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the threads can't be started.
+    #[must_use]
+    pub fn with_threads(size: Size, threads: NonZeroUsize, settings: Settings) -> Self {
+        let scene = Scene::new(size);
+        let Scene { width, height, .. } = scene;
+
+        let band_rows = height.div_ceil(threads.get());
+        let band_count = height.div_ceil(band_rows);
+
+        // the last band can be shorter, and the copies can't reach past a band's direct neighbors
+        let last_band_rows = height - (band_count - 1) * band_rows;
+        let pass_steps = schedule::pass_steps(band_rows).min(last_band_rows);
+
+        let bands: Box<[_]> = (0..band_count)
+            .map(|index| {
+                let is_last = index == band_count - 1;
+
+                let rows = BandRows {
+                    count: if is_last { last_band_rows } else { band_rows },
+                    padding: pass_steps,
+                    has_band_above: index > 0,
+                    has_band_below: !is_last,
+                };
+
+                Band::new(&scene, index * band_rows, rows, &settings)
+            })
+            .collect();
+
+        let edges = bands
+            .iter()
+            .map(|band| [(); 2].map(|()| RwLock::new(band.new_edges())))
+            .collect();
+
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(bands.len())
+            .thread_name(|index| format!("simulation {}", index + 1))
+            .build()
+            .expect("failed to start simulation threads");
+
+        Self {
+            settings,
+            width,
+            height,
+            bands: bands.into_iter().map(Mutex::new).collect(),
+            band_rows,
+            edges,
+            pass_steps,
+            pool,
+            steps: 0,
+        }
+    }
+
+    /// Width of the grid in pixels.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Height of the grid in pixels.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Number of steps simulated so far.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Advances the simulation. One call with many steps is faster than many calls, because threads are only
+    /// woken once per call.
+    pub fn advance(&mut self, steps: u32) {
+        let barrier = Barrier::new(self.bands.len());
+
+        self.pool
+            .broadcast(|context| self.advance_band(context.index(), steps, &barrier));
+
+        self.steps += u64::from(steps);
+    }
+
+    /// Advances one band, and waits for the threads advancing the others before each pass.
+    fn advance_band(&self, index: usize, steps: u32, barrier: &Barrier) {
+        let mut band = self.bands[index].lock();
+        let end = self.steps + u64::from(steps);
+
+        for (pass, first_step) in (self.steps..end).step_by(self.pass_steps).enumerate() {
+            let edge_set = pass % 2;
+
+            band.share(&mut self.edges[index][edge_set].write());
+
+            // every band's edges have to be written before any are read
+            barrier.wait();
+
+            if index > 0 {
+                band.update_above(&self.edges[index - 1][edge_set].read());
+            }
+
+            if let Some(below) = self.edges.get(index + 1) {
+                band.update_below(&below[edge_set].read());
+            }
+
+            let light_heights: [_; MAX_PASS_STEPS] = array::from_fn(|i| self.light_height(first_step + i as u64));
+
+            let steps = (first_step..end).take(self.pass_steps).count();
+            band.advance(&light_heights[..steps], self.settings.exposure);
+        }
+    }
+
+    /// How high the light source is, or `None` once it's off.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn light_height(&self, step: u64) -> Option<f32> {
+        (step < u64::from(self.settings.light_steps))
+            .then(|| (step as f64 * TAU / self.settings.light_period).sin() as f32 * LIGHT_AMPLITUDE)
+    }
+
+    /// Draws the light accumulated so far as red, green and blue bytes for each pixel, row by row from
+    /// the top.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pixels` isn't exactly `width * height * 3` bytes long.
+    pub fn render(&self, pixels: &mut [u8]) {
+        assert_eq!(pixels.len(), self.width * self.height * 3, "wrong number of bytes");
+
+        let glass_tint = self.settings.glass_tint;
+
+        self.pool.install(|| {
+            pixels
+                .par_chunks_mut(self.band_rows * self.width * 3)
+                .zip(self.bands.par_iter())
+                .for_each(|(pixels, band)| draw::draw(pixels, &band.lock(), glass_tint));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings::DEFAULT_SETTINGS;
+    use super::*;
+
+    const SIDE: u32 = 100;
+
+    /// Few enough that nothing has reached the edges of the square, since waves move at most a pixel per step.
+    const STEPS: u32 = 15;
+
+    /// Bright enough to see after so few steps.
+    const SETTINGS: Settings = Settings {
+        exposure: 0.1,
+        ..DEFAULT_SETTINGS
+    };
+
+    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<[u8; 3]> {
+        let size = Size {
+            width: width.try_into().unwrap(),
+            height: height.try_into().unwrap(),
+        };
+
+        let mut simulation = Simulation::with_threads(size, threads.try_into().unwrap(), SETTINGS);
+        simulation.advance(steps);
+
+        let mut pixels = vec![[0; 3]; simulation.width() * simulation.height()];
+        simulation.render(pixels.as_flattened_mut());
+        pixels
+    }
+
+    #[test]
+    fn scene_is_centered() {
+        let square = draw(SIDE, SIDE, 2, STEPS);
+        assert!(square.contains(&[255; 3]), "the light isn't visible");
+
+        for (width, height) in [(250, SIDE), (SIDE, 250), (101, SIDE)] {
+            let left = (width - SIDE) / 2;
+            let top = (height - SIDE) / 2;
+
+            let cropped: Vec<[u8; 3]> = draw(width, height, 2, STEPS)
+                .chunks(width as usize)
+                .skip(top as usize)
+                .take(SIDE as usize)
+                .flat_map(|row| &row[left as usize..][..SIDE as usize])
+                .copied()
+                .collect();
+
+            assert!(cropped == square, "{width}x{height} has a different scene");
+        }
+    }
+
+    #[test]
+    fn threads_do_not_change_the_result() {
+        for (width, height) in [(60, 25), (25, 60), (50, 1), (1, 50), (1, 1), (20, 133), (10, 300)] {
+            let expected = draw(width, height, 1, 100);
+
+            for threads in [2, 3, 8] {
+                assert!(
+                    draw(width, height, threads, 100) == expected,
+                    "{width}x{height} differs with {threads} threads"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn batches_do_not_change_the_result() {
+        let size = Size {
+            width: 30.try_into().unwrap(),
+            height: 50.try_into().unwrap(),
+        };
+
+        let draw = |batches: &[u32]| {
+            let mut simulation = Simulation::with_threads(size, 3.try_into().unwrap(), SETTINGS);
+
+            for &steps in batches {
+                simulation.advance(steps);
+            }
+
+            let mut pixels = vec![0; 30 * 50 * 3];
+            simulation.render(&mut pixels);
+            pixels
+        };
+
+        let expected = draw(&[1; 100]);
+
+        for batches in [&[100][..], &[7, 93], &[8, 0, 16, 1, 75], &[3, 9, 17, 33, 38]] {
+            assert!(draw(batches) == expected, "{batches:?}");
+        }
+    }
+}
