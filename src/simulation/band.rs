@@ -1,17 +1,19 @@
 //! A part of the grid that's simulated by one thread.
 
+use std::array;
+
 use super::rows::{BandRows, pixels};
 use super::scene::Scene;
 use super::waves::{Channel, LightSource, Waves};
-use super::settings::{CLEAR_MASS, Settings};
+use super::settings::Settings;
 
 /// Some neighboring rows of the grid, with copies of the rows around them.
 pub struct Band {
     width: usize,
     rows: BandRows,
 
-    /// Only for the band itself.
-    pub glass: Box<[bool]>,
+    /// Brightness that's added to each pixel of the band itself, to make objects visible.
+    pub tint: Box<[u8]>,
 
     pub channels: [Channel; 3],
 
@@ -23,28 +25,34 @@ impl Band {
     pub fn new(scene: &Scene, first_row: usize, rows: BandRows, settings: &Settings) -> Self {
         let width = scene.width;
 
-        // outside of the grid, it doesn't matter what this is
-        let mut glass = vec![false; width * rows.total()];
+        // the material of each pixel. Outside of the grid, it doesn't matter what this is
+        let mut grid_pixels = vec![0; width * rows.total()];
 
-        for (row, pixels) in glass.chunks_mut(width).enumerate() {
+        for (row, pixels) in grid_pixels.chunks_mut(width).enumerate() {
             let Some(grid_row) = (first_row + row).checked_sub(rows.padding) else {
                 continue;
             };
 
             if grid_row < scene.height {
-                for (column, is_glass) in pixels.iter_mut().enumerate() {
-                    *is_glass = scene.is_glass(grid_row, column);
-                }
+                pixels.copy_from_slice(&scene.pixels[grid_row * width..][..width]);
             }
         }
 
-        let channels = settings.color_shifts.map(|color_shift| {
-            let mass = glass
-                .iter()
-                .map(|&is_glass| if is_glass { settings.glass_mass } else { CLEAR_MASS } + color_shift)
-                .collect();
+        let materials: Vec<_> = grid_pixels.iter().map(|&number| scene.materials[usize::from(number)]).collect();
+        let tint = materials[pixels(rows.own(), width)].iter().map(|material| material.tint).collect();
 
-            Channel::new(width, &rows, mass)
+        let channels = array::from_fn(|color| {
+            let mass = materials.iter().map(|material| material.mass + settings.color_shifts[color]).collect();
+
+            let has_absorption = materials.iter().any(|material| material.absorption[color] > 0.0);
+
+            let remaining_speed = if has_absorption {
+                Some(materials.iter().map(|material| 1.0 - material.absorption[color]).collect())
+            } else {
+                None
+            };
+
+            Channel::new(width, &rows, mass, remaining_speed)
         });
 
         let light = match (scene.light_row + rows.padding).checked_sub(first_row) {
@@ -58,8 +66,8 @@ impl Band {
 
         Self {
             width,
-            glass: glass[pixels(rows.own(), width)].into(),
             rows,
+            tint,
             channels,
             light,
         }

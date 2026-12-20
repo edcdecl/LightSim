@@ -41,17 +41,16 @@ fn color_bytes<const N: usize>(accumulated_light: &[f32; N], tint: &[f32; N]) ->
 
 fn draw_pixels<const N: usize>(
     pixels: &mut [[u8; 3]; N],
-    glass: &[bool; N],
+    tint: &[u8; N],
     accumulated_light: [&[f32; N]; 3],
-    glass_tint: f32,
 ) {
-    let mut tint = [0.0; N];
+    let mut tint_values = [0.0; N];
 
     for i in 0..N {
-        tint[i] = if glass[i] { glass_tint } else { 0.0 };
+        tint_values[i] = f32::from(tint[i]);
     }
 
-    let [red, green, blue] = accumulated_light.map(|light| color_bytes(light, &tint));
+    let [red, green, blue] = accumulated_light.map(|light| color_bytes(light, &tint_values));
 
     for i in 0..N {
         pixels[i] = [red[i], green[i], blue[i]];
@@ -59,22 +58,22 @@ fn draw_pixels<const N: usize>(
 }
 
 /// Draws the light of one band as red, green and blue bytes for each pixel.
-pub fn draw(pixels: &mut [u8], band: &Band, glass_tint: f32) {
+pub fn draw(pixels: &mut [u8], band: &Band) {
     let [red, green, blue] = band.channels.each_ref().map(|channel| &channel.accumulated_light);
 
     let (pixels, last_pixels) = pixels.as_chunks_mut().0.as_chunks_mut::<BLOCK_LEN>();
-    let (glass, last_glass) = band.glass.as_chunks();
+    let (tint, last_tint) = band.tint.as_chunks();
     let (red, last_red) = red.as_chunks();
     let (green, last_green) = green.as_chunks();
     let (blue, last_blue) = blue.as_chunks();
 
     for (i, pixels) in pixels.iter_mut().enumerate() {
-        draw_pixels(pixels, &glass[i], [&red[i], &green[i], &blue[i]], glass_tint);
+        draw_pixels(pixels, &tint[i], [&red[i], &green[i], &blue[i]]);
     }
 
     // whatever doesn't fill a block is drawn one pixel at a time
     for (i, pixel) in last_pixels.iter_mut().enumerate() {
         let light = [&last_red[i], &last_green[i], &last_blue[i]].map(array::from_ref);
-        draw_pixels(array::from_mut(pixel), array::from_ref(&last_glass[i]), light, glass_tint);
+        draw_pixels(array::from_mut(pixel), array::from_ref(&last_tint[i]), light);
     }
 }

@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::thread;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use light_sim::{DEFAULT_SETTINGS, Simulation, Size};
+use light_sim::{DEFAULT_SETTINGS, Material, Scene, Simulation, Size};
 
 /// Steps per frame, like the default of `--batch`.
 const BATCH: u32 = 16;
@@ -22,9 +22,11 @@ fn start(width: u32, height: u32, threads: Option<NonZeroUsize>) -> Simulation {
         height: NonZeroU32::new(height).unwrap(),
     };
 
+    let scene = Scene::with_disc(size, Material::GLASS);
+
     let mut simulation = match threads {
-        Some(threads) => Simulation::with_threads(size, threads, DEFAULT_SETTINGS),
-        None => Simulation::new(size, DEFAULT_SETTINGS),
+        Some(threads) => Simulation::with_threads(&scene, threads, DEFAULT_SETTINGS),
+        None => Simulation::new(&scene, DEFAULT_SETTINGS),
     };
 
     simulation.advance(1000);

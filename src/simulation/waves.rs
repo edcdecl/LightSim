@@ -43,14 +43,18 @@ pub struct Channel {
     /// How strongly each pixel is pulled. Like the waves, this includes the padding.
     mass: Box<[f32]>,
 
+    /// How much of its speed each pixel keeps in every step, if there's anything here that absorbs light.
+    remaining_speed: Option<Box<[f32]>>,
+
     /// Only for the band itself.
     pub accumulated_light: Box<[f32]>,
 }
 impl Channel {
-    pub fn new(width: usize, rows: &BandRows, mass: Box<[f32]>) -> Self {
+    pub fn new(width: usize, rows: &BandRows, mass: Box<[f32]>, remaining_speed: Option<Box<[f32]>>) -> Self {
         Self {
             waves: Waves::new(width, rows.total()),
             mass,
+            remaining_speed,
             accumulated_light: vec![0.0; width * rows.count].into(),
         }
     }
@@ -80,7 +84,10 @@ impl Channel {
                     }
                 }
 
-                Action::Accelerate { row } => self.accelerate_row(row),
+                Action::Accelerate { row } => {
+                    self.accelerate_row(row);
+                    self.absorb_row(row);
+                }
             }
         }
     }
@@ -130,6 +137,18 @@ impl Channel {
         for i in 0..width {
             let average = (left[i] + right[i] + upper[i] + lower[i]) / 4.0;
             velocity[i] += (average - height[i]) * mass[i];
+        }
+    }
+
+    fn absorb_row(&mut self, row: usize) {
+        let Some(remaining_speed) = &self.remaining_speed else {
+            return;
+        };
+
+        let row = pixels(row..row + 1, self.waves.width);
+
+        for (velocity, remaining) in self.waves.velocity[row.clone()].iter_mut().zip(&remaining_speed[row]) {
+            *velocity *= remaining;
         }
     }
 }

@@ -3,12 +3,12 @@
 use std::f64::consts::TAU;
 use std::num::NonZeroU32;
 
-/// Mass outside the glass, before the color shift.
+/// Mass where there's no object, before the color shift.
 pub const CLEAR_MASS: f32 = 1.0;
 
-/// What to simulate and how to draw it.
+/// How to simulate and draw a scene.
 ///
-/// Waves grow without limit if [`CLEAR_MASS`] or `glass_mass` is more than 2 with any of the color shifts added.
+/// Waves grow without limit if [`CLEAR_MASS`] or the mass of an object is more than 2 with any of the color shifts added.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// The light source is driven for this many steps, then switched off.
@@ -20,13 +20,7 @@ pub struct Settings {
     /// How much each step's wave height adds to the exposed image.
     pub exposure: f32,
 
-    /// Mass inside the glass, before the color shift.
-    pub glass_mass: f32,
-
-    /// Added to every color inside the glass to make it visible, from 0 to 255.
-    pub glass_tint: f32,
-
-    /// Added to the mass for red, green and blue, so that glass bends each color differently.
+    /// Added to the mass for red, green and blue, so that objects bend each color differently.
     pub color_shifts: [f32; 3],
 }
 impl Settings {
@@ -37,8 +31,6 @@ impl Settings {
             light_steps: 300,
             light_period: TAU / 0.8,
             exposure: 0.0005,
-            glass_mass: 0.75,
-            glass_tint: 25.0,
             color_shifts: [0.06, 0.0, -0.06],
         }
     }

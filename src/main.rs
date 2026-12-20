@@ -6,7 +6,7 @@ use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use light_sim::Simulation;
+use light_sim::{Scene, Simulation};
 
 use self::args::Args;
 use self::output::frame::FramePool;
@@ -49,7 +49,7 @@ fn print(text: &str) {
 }
 
 /// Draws and writes every frame. Fails if an output can't be opened, and otherwise returns what went wrong later.
-fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
+fn run(args: &Args, scene: &Scene, start: Instant) -> Result<Vec<Error>, Error> {
     let frame_pool = FramePool::new(FRAME_BUFFERS, args.size);
 
     // before creating the simulation, so that mistakes are reported right away
@@ -59,8 +59,8 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
     handle_ctrl_c(frame_pool.clone());
 
     let mut simulation = match args.threads {
-        Some(threads) => Simulation::with_threads(args.size, threads, args.as_settings()),
-        None => Simulation::new(args.size, args.as_settings()),
+        Some(threads) => Simulation::with_threads(scene, threads, args.as_settings()),
+        None => Simulation::new(scene, args.as_settings()),
     };
 
     let mut status = args.status.map(Status::new);
@@ -114,9 +114,9 @@ fn exit_code(errors: &[Error], is_interrupted: bool) -> u8 {
 
 fn main() -> ExitCode {
     let start = Instant::now();
-    let args = args::parse();
+    let (args, scene) = args::parse();
 
-    let errors = run(&args, start).unwrap_or_else(|error| vec![error]);
+    let errors = run(&args, &scene, start).unwrap_or_else(|error| vec![error]);
 
     for error in &errors {
         let prefix = if is_closed(error) { "" } else { "error: " };

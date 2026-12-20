@@ -68,12 +68,36 @@ The formats are `png`, `ppm` and `raw`. `light-sim --help` explains all options 
 |---|---|
 | `--size 1920x1080` | the size of the picture. Video needs even numbers |
 | `--batch 4` | steps per frame. Fewer make the light move more slowly and smoothly |
-| `--glass-mass 0.5` | how strongly the glass bends light. 1 doesn't bend it at all |
+| `--glass-mass 0.7` | how strongly glass bends light. 1 doesn't bend it at all, and below 0.7, it needs longer waves |
 | `--color-shifts=0.1,0,-0.1` | how differently it bends red, green and blue |
 | `--light-steps 1000` | how long the light stays on |
 | `--light-period 12` | the length of the waves |
 | `--exposure 0.001` | how quickly the picture gets brighter |
 | `--status` | prints the speed every half second |
+
+### Objects
+
+`--object` replaces the glass disc, and can be given more than once:
+
+![A glass disc with a sharp rainbow, a mirror that sends the beam to the right, a red filter, and a prism](docs/objects.jpg)
+
+```sh
+# strong glass, which needs longer waves
+light-sim --glass-mass 0.5 --light-period 16 -o - | ffplay -
+
+# a mirror
+light-sim --object polygon,points=120/300/330/510/320/520/110/310,material=mirror -o - | ffplay -
+
+# a filter that swallows green and blue
+light-sim --object rectangle,x=230,y=400,width=300,height=60,absorb=0/0.02/0.02 -o - | ffplay -
+
+# a prism
+light-sim --object polygon,points=100/250/420/520/100/520 -o - | ffplay -
+```
+
+Shapes are `circle`, `ellipse`, `rectangle` and `polygon`, and materials are `glass`, `mirror` and `black`. Each can be changed
+with `mass`, `absorb` and `tint`. Objects made of the same material can overlap, to make new shapes. `--object none` leaves
+out the disc, and `light-sim --help` has the details.
 
 ### Tips
 

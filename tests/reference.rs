@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
-use light_sim::{DEFAULT_SETTINGS, Simulation, Size};
+use light_sim::{DEFAULT_SETTINGS, Material, Scene, Simulation, Size};
 
 const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
 
@@ -22,7 +22,7 @@ fn matches_cpp_version() {
 
     reader.next_frame(&mut expected).unwrap();
 
-    let mut simulation = Simulation::new(SIZE, DEFAULT_SETTINGS);
+    let mut simulation = Simulation::new(&Scene::with_disc(SIZE, Material::GLASS), DEFAULT_SETTINGS);
 
     simulation.advance(STEPS);
 

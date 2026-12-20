@@ -12,13 +12,13 @@ use self::band::{Band, Edges};
 use self::rows::BandRows;
 use self::scene::Scene;
 use self::schedule::MAX_PASS_STEPS;
-use self::settings::{Settings, Size};
+use self::settings::Settings;
 
 mod band;
 mod draw;
 pub mod object;
 mod rows;
-mod scene;
+pub mod scene;
 mod schedule;
 pub mod settings;
 mod waves;
@@ -51,16 +51,14 @@ pub struct Simulation {
 impl Simulation {
     /// Creates a simulation that uses one thread for each physical core.
     ///
-    /// The glass and the light are laid out in the largest square that fits in the middle of the grid.
-    ///
     /// # Panics
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn new(size: Size, settings: Settings) -> Self {
+    pub fn new(scene: &Scene, settings: Settings) -> Self {
         let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
 
-        Self::with_threads(size, threads, settings)
+        Self::with_threads(scene, threads, settings)
     }
 
     /// Like [`Simulation::new`], but with at most this many threads. The result is the same for any number.
@@ -71,9 +69,8 @@ impl Simulation {
     ///
     /// Panics if the threads can't be started.
     #[must_use]
-    pub fn with_threads(size: Size, threads: NonZeroUsize, settings: Settings) -> Self {
-        let scene = Scene::new(size);
-        let Scene { width, height, .. } = scene;
+    pub fn with_threads(scene: &Scene, threads: NonZeroUsize, settings: Settings) -> Self {
+        let &Scene { width, height, .. } = scene;
 
         let band_rows = height.div_ceil(threads.get());
         let band_count = height.div_ceil(band_rows);
@@ -93,7 +90,7 @@ impl Simulation {
                     has_band_below: !is_last,
                 };
 
-                Band::new(&scene, index * band_rows, rows, &settings)
+                Band::new(scene, index * band_rows, rows, &settings)
             })
             .collect();
 
@@ -199,20 +196,19 @@ impl Simulation {
     pub fn render(&self, pixels: &mut [u8]) {
         assert_eq!(pixels.len(), self.width * self.height * 3, "wrong number of bytes");
 
-        let glass_tint = self.settings.glass_tint;
-
         self.pool.install(|| {
             pixels
                 .par_chunks_mut(self.band_rows * self.width * 3)
                 .zip(self.bands.par_iter())
-                .for_each(|(pixels, band)| draw::draw(pixels, &band.lock(), glass_tint));
+                .for_each(|(pixels, band)| draw::draw(pixels, &band.lock()));
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::settings::DEFAULT_SETTINGS;
+    use super::object::{Material, Object, Point, Shape};
+    use super::settings::{DEFAULT_SETTINGS, Size};
     use super::*;
 
     const SIDE: u32 = 100;
@@ -226,13 +222,19 @@ mod tests {
         ..DEFAULT_SETTINGS
     };
 
-    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<[u8; 3]> {
-        let size = Size {
+    fn size(width: u32, height: u32) -> Size {
+        Size {
             width: width.try_into().unwrap(),
             height: height.try_into().unwrap(),
-        };
+        }
+    }
 
-        let mut simulation = Simulation::with_threads(size, threads.try_into().unwrap(), SETTINGS);
+    fn draw(width: u32, height: u32, threads: usize, steps: u32) -> Vec<[u8; 3]> {
+        draw_scene(&Scene::with_disc(size(width, height), Material::GLASS), threads, steps)
+    }
+
+    fn draw_scene(scene: &Scene, threads: usize, steps: u32) -> Vec<[u8; 3]> {
+        let mut simulation = Simulation::with_threads(scene, threads.try_into().unwrap(), SETTINGS);
         simulation.advance(steps);
 
         let mut pixels = vec![[0; 3]; simulation.width() * simulation.height()];
@@ -277,13 +279,10 @@ mod tests {
 
     #[test]
     fn batches_do_not_change_the_result() {
-        let size = Size {
-            width: 30.try_into().unwrap(),
-            height: 50.try_into().unwrap(),
-        };
+        let scene = Scene::with_disc(size(30, 50), Material::GLASS);
 
         let draw = |batches: &[u32]| {
-            let mut simulation = Simulation::with_threads(size, 3.try_into().unwrap(), SETTINGS);
+            let mut simulation = Simulation::with_threads(&scene, 3.try_into().unwrap(), SETTINGS);
 
             for &steps in batches {
                 simulation.advance(steps);
@@ -298,6 +297,68 @@ mod tests {
 
         for batches in [&[100][..], &[7, 93], &[8, 0, 16, 1, 75], &[3, 9, 17, 33, 38]] {
             assert!(draw(batches) == expected, "{batches:?}");
+        }
+    }
+
+    /// A wall below the light that goes all the way from the left to the right.
+    fn wall(absorption: [f32; 3]) -> Object {
+        Object {
+            shape: Shape::rectangle(Point { x: 50.0, y: 45.0 }, 200.0, 10.0),
+            material: Material {
+                absorption,
+                ..Material::CLEAR
+            },
+        }
+    }
+
+    /// The sum of each color behind the wall.
+    fn light_behind(objects: &[Object]) -> [u32; 3] {
+        let scene = Scene::new(size(SIDE, SIDE), objects).unwrap();
+        let mut sums = [0; 3];
+
+        for pixel in &draw_scene(&scene, 3, 150)[50 * SIDE as usize..] {
+            for (sum, &color) in sums.iter_mut().zip(pixel) {
+                *sum += u32::from(color);
+            }
+        }
+
+        sums
+    }
+
+    #[test]
+    fn walls_stop_light() {
+        let open = light_behind(&[]);
+        assert!(open.iter().all(|&sum| sum > 100_000), "{open:?}");
+
+        assert_eq!(light_behind(&[wall([1.0; 3])]), [0; 3], "a mirror lets nothing through");
+
+        let [red, green, blue] = light_behind(&[wall([0.3; 3])]);
+        assert!(red.max(green).max(blue) < open[0] / 10, "{red} {green} {blue} of {open:?}");
+    }
+
+    #[test]
+    fn colors_are_absorbed_separately() {
+        let open = light_behind(&[]);
+        let [red, green, blue] = light_behind(&[wall([0.0, 0.3, 0.3])]);
+
+        assert_eq!(red, open[0]);
+        assert!(green.max(blue) < red / 10, "{red} {green} {blue}");
+    }
+
+    #[test]
+    fn threads_do_not_change_objects() {
+        let mut objects = vec![wall([0.1, 0.0, 1.0])];
+
+        objects.push(Object {
+            shape: Shape::circle(Point { x: 50.0, y: 75.0 }, 20.0),
+            material: Material::GLASS,
+        });
+
+        let scene = Scene::new(size(SIDE, SIDE), &objects).unwrap();
+        let expected = draw_scene(&scene, 1, 200);
+
+        for threads in [2, 3, 7, 16] {
+            assert!(draw_scene(&scene, threads, 200) == expected, "{threads} threads");
         }
     }
 }

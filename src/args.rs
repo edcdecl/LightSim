@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Material, Settings, Size};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Material, Object, Scene, SceneError, Settings, Size};
 
 use crate::object_spec::{self, ObjectSpec};
 use crate::output::spec::{self, Output, Stream};
@@ -72,12 +72,12 @@ pub struct Args {
     pub objects: Vec<ObjectSpec>,
 
     /// Mass of the glass, where clear areas are 1. The further from 1, the more it bends light
-    #[arg(long, default_value_t = DEFAULT_SETTINGS.glass_mass, value_parser = positive::<f32>)]
+    #[arg(long, default_value_t = Material::GLASS.mass, value_parser = positive::<f32>)]
     pub glass_mass: f32,
 
     /// Brightness added inside the glass to make it visible, from 0 to 255
-    #[arg(long, default_value_t = DEFAULT_SETTINGS.glass_tint, value_parser = parse_tint)]
-    pub glass_tint: f32,
+    #[arg(long, default_value_t = Material::GLASS.tint)]
+    pub glass_tint: u8,
 
     /// Added to the mass for each color, so that glass bends them differently
     #[arg(
@@ -95,8 +95,6 @@ impl Args {
             light_steps: self.light_steps,
             light_period: self.light_period,
             exposure: self.exposure,
-            glass_mass: self.glass_mass,
-            glass_tint: self.glass_tint,
             color_shifts: self.color_shifts,
         }
     }
@@ -110,13 +108,19 @@ impl Args {
         }
     }
 
-    /// Checks the rules that involve more than one option.
-    fn validate(&self) -> Result<(), ArgsError> {
+    /// Checks the rules that involve more than one option, and works out the scene that they describe.
+    fn validate(&self) -> Result<Scene, ArgsError> {
         let mut masses = vec![("clear areas".to_owned(), CLEAR_MASS), ("glass".to_owned(), self.glass_mass)];
+
+        let mut objects: Vec<Object> = Vec::new();
 
         for (number, spec) in (1..).zip(&self.objects) {
             match spec.to_object(self.glass()) {
-                Some(object) => masses.push((format!("object {number}"), object.material.mass)),
+                Some(object) => {
+                    masses.push((format!("object {number}"), object.material.mass));
+                    objects.push(object);
+                }
+
                 None if self.objects.len() > 1 => return Err(ArgsError::NoneAndObjects),
                 None => {}
             }
@@ -140,11 +144,11 @@ impl Args {
             return Err(ArgsError::MultipleStdout);
         }
 
-        if !self.objects.is_empty() {
-            return Err(ArgsError::ObjectsNotImplemented);
+        if self.objects.is_empty() {
+            Ok(Scene::with_disc(self.size, self.glass()))
+        } else {
+            Ok(Scene::new(self.size, &objects)?)
         }
-
-        Ok(())
     }
 }
 
@@ -164,8 +168,8 @@ enum ArgsError {
     #[error("--object none can't be used together with other objects")]
     NoneAndObjects,
 
-    #[error("--object isn't implemented yet")]
-    ObjectsNotImplemented,
+    #[error(transparent)]
+    Scene(#[from] SceneError),
 }
 
 /// An option's value that isn't allowed.
@@ -179,9 +183,6 @@ enum ValueError {
 
     #[error("must be a number above 0")]
     NotPositive,
-
-    #[error("must be a number from 0 to 255")]
-    InvalidTint,
 
     #[error("must be three numbers separated by commas")]
     InvalidColorShifts,
@@ -217,13 +218,6 @@ fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) ->
     }
 }
 
-fn parse_tint(text: &str) -> Result<f32, ValueError> {
-    match text.parse() {
-        Ok(tint) if (0.0..=255.0).contains(&tint) => Ok(tint),
-        _ => Err(ValueError::InvalidTint),
-    }
-}
-
 fn parse_color_shifts(text: &str) -> Result<[f32; 3], ValueError> {
     let mut shifts = [0.0; 3];
     let mut parts = text.split(',');
@@ -244,13 +238,14 @@ fn parse_color_shifts(text: &str) -> Result<[f32; 3], ValueError> {
     Ok(shifts)
 }
 
-/// Parses the command line, or exits with a message if there's a problem with it.
-pub fn parse() -> Args {
+/// Parses the command line and works out the scene, or exits with a message if there's a problem with it.
+pub fn parse() -> (Args, Scene) {
     let args = Args::parse();
 
-    if let Err(error) = args.validate() {
-        Args::command().error(ErrorKind::ValueValidation, error).exit();
-    }
+    let scene = match args.validate() {
+        Ok(scene) => scene,
+        Err(error) => Args::command().error(ErrorKind::ValueValidation, error).exit(),
+    };
 
     if args.light_period < MIN_LIGHT_PERIOD {
         eprintln!(
@@ -265,7 +260,7 @@ pub fn parse() -> Args {
         );
     }
 
-    args
+    (args, scene)
 }
 
 #[cfg(test)]
@@ -286,6 +281,7 @@ mod tests {
         args.validate().unwrap();
 
         assert_eq!(args.as_settings(), DEFAULT_SETTINGS);
+        assert_eq!(args.glass(), Material::GLASS);
     }
 
     #[test]
@@ -333,12 +329,21 @@ mod tests {
             Args::try_parse_from(["light-sim", "-o", "-"].iter().chain(arguments)).unwrap().validate()
         };
 
-        let circle = "circle,x=1,y=1,radius=1";
+        let circle = "circle,x=100,y=100,radius=10";
         let heavy = format!("{circle},mass=1.95");
 
-        assert_eq!(validate(&["--object", circle]), Err(ArgsError::ObjectsNotImplemented));
-        assert_eq!(validate(&["--object", "none"]), Err(ArgsError::ObjectsNotImplemented));
-        assert_eq!(validate(&["--object", circle, "--object", "none"]), Err(ArgsError::NoneAndObjects));
+        assert!(validate(&["--object", circle]).is_ok());
+        assert!(validate(&["--object", "none"]).is_ok());
+
+        let error = validate(&["--object", circle, "--object", "none"]).unwrap_err();
+        assert_eq!(error, ArgsError::NoneAndObjects);
+
+        let mirror = format!("{circle},material=mirror");
+        let error = validate(&["--object", circle, "--object", &mirror]).unwrap_err();
+        assert_eq!(error, ArgsError::Scene(SceneError::Overlap { first: 1, second: 2 }));
+
+        let error = validate(&["--object", circle, "--size", "50"]).unwrap_err();
+        assert_eq!(error, ArgsError::Scene(SceneError::Nothing(1)));
 
         // this is only too much together with the color shift
         let error = validate(&["--object", circle, "--object", &heavy]).unwrap_err();

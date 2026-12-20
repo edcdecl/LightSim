@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use light_sim::{CLEAR_MASS, Material, Object, Point, Shape};
+use light_sim::{Material, Object, Point, Shape};
 
 pub const HELP: &str = "\
 Something for the light to shine on, as SHAPE[,KEY=VALUE]... Can be given more than once. Without this, there's a glass
@@ -20,7 +20,7 @@ Materials:
   These change the material:
   mass       how much light is slowed down and bent, where 1 isn't at all and 0.75 is glass
   absorb     how much light is swallowed in each step, from 0 to 1, or RED/GREEN/BLUE for each color
-  tint       brightness added to make the object visible, from 0 to 255
+  tint       brightness added to make the object visible, a whole number from 0 to 255
 
 Examples:
   --object circle,x=400,y=400,radius=200
@@ -128,7 +128,7 @@ pub struct MaterialSpec {
     name: MaterialName,
     mass: Option<f32>,
     absorption: Option<[f32; 3]>,
-    tint: Option<f32>,
+    tint: Option<u8>,
 }
 impl MaterialSpec {
     fn to_material(&self, glass: Material) -> Material {
@@ -136,15 +136,15 @@ impl MaterialSpec {
             MaterialName::Glass => glass,
 
             MaterialName::Mirror => Material {
-                mass: CLEAR_MASS,
                 absorption: [1.0; 3],
                 tint: glass.tint,
+                ..Material::CLEAR
             },
 
             MaterialName::Black => Material {
-                mass: CLEAR_MASS,
                 absorption: [0.1; 3],
                 tint: glass.tint,
+                ..Material::CLEAR
             },
         };
 
@@ -265,25 +265,31 @@ impl<'a> Options<'a> {
 
         Ok(MaterialSpec {
             name,
-            mass: self.number("mass", "a number above 0 and at most 2", |mass| mass > 0.0 && mass <= 2.0)?,
+            mass: self.mass()?,
             absorption: self.absorption()?,
-            tint: self.number("tint", "a number from 0 to 255", |tint| (0.0..=255.0).contains(&tint))?,
+            tint: self.tint()?,
         })
     }
 
-    fn number(
-        &mut self,
-        key: &'static str,
-        expected: &'static str,
-        is_valid: impl Fn(f32) -> bool,
-    ) -> Result<Option<f32>, ObjectError> {
-        let Some(value) = self.take(key) else {
+    fn mass(&mut self) -> Result<Option<f32>, ObjectError> {
+        let Some(value) = self.take("mass") else {
             return Ok(None);
         };
 
         match value.parse() {
-            Ok(number) if is_valid(number) => Ok(Some(number)),
-            _ => Err(invalid(key, expected, value)),
+            Ok(mass) if mass > 0.0 && mass <= 2.0 => Ok(Some(mass)),
+            _ => Err(invalid("mass", "a number above 0 and at most 2", value)),
+        }
+    }
+
+    fn tint(&mut self) -> Result<Option<u8>, ObjectError> {
+        let Some(value) = self.take("tint") else {
+            return Ok(None);
+        };
+
+        match value.parse() {
+            Ok(tint) => Ok(Some(tint)),
+            Err(_) => Err(invalid("tint", "a whole number from 0 to 255", value)),
         }
     }
 
@@ -324,7 +330,7 @@ mod tests {
     const GLASS: Material = Material {
         mass: 0.75,
         absorption: [0.0; 3],
-        tint: 25.0,
+        tint: 25,
     };
 
     fn parse(text: &str) -> Object {
@@ -372,13 +378,13 @@ mod tests {
         let material = |options: &str| parse(&format!("circle,x=0,y=0,radius=1{options}")).material;
 
         assert_eq!(material(",material=glass"), GLASS);
-        assert_eq!(material(",mass=0.5,tint=0"), Material { mass: 0.5, tint: 0.0, ..GLASS });
+        assert_eq!(material(",mass=0.5,tint=0"), Material { mass: 0.5, tint: 0, ..GLASS });
         assert_eq!(material(",absorb=0.1"), Material { absorption: [0.1; 3], ..GLASS });
         assert_eq!(material(",absorb=0/0.5/1"), Material { absorption: [0.0, 0.5, 1.0], ..GLASS });
 
         let mirror = material(",material=mirror");
         assert_eq!((mirror.mass, mirror.absorption), (1.0, [1.0; 3]));
-        assert_eq!(material(",material=mirror,tint=7"), Material { tint: 7.0, ..mirror });
+        assert_eq!(material(",material=mirror,tint=7"), Material { tint: 7, ..mirror });
     }
 
     #[test]
