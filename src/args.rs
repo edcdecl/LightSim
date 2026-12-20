@@ -7,7 +7,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
 
-use crate::output::spec::{self, ImageTarget, Output, Stream};
+use crate::output::spec::{self, Output, Stream};
 
 /// Waves with shorter periods than this are too fast for the grid to carry.
 const MIN_LIGHT_PERIOD: f64 = 4.0;
@@ -96,20 +96,6 @@ impl Args {
             return Err(ArgsError::MultipleStdout);
         }
 
-        let saves_files = self.outputs.iter().any(|output| {
-            matches!(
-                output,
-                Output::Images {
-                    target: ImageTarget::Files(_),
-                    ..
-                }
-            )
-        });
-
-        if !saves_files && self.outputs.iter().any(|output| matches!(output, Output::Saved { .. })) {
-            return Err(ArgsError::SavedWithoutFiles);
-        }
-
         Ok(())
     }
 }
@@ -126,9 +112,6 @@ enum ArgsError {
 
     #[error("only one output can go to stdout")]
     MultipleStdout,
-
-    #[error("the saved output needs another output that writes one file per frame, such as out/{{:05}}.png")]
-    SavedWithoutFiles,
 }
 
 /// An option's value that isn't allowed.
@@ -243,7 +226,6 @@ mod tests {
             vec!["--color-shifts", "-1,0,0"],
             vec!["--glass-mass", "1.95"],
             vec!["-o", "ppm:-"],
-            vec!["-o", "saved:list"],
         ] {
             let args = Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments.clone())).unwrap();
             assert!(args.validate().is_err(), "{arguments:?}");

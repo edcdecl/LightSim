@@ -19,9 +19,6 @@ mod target;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0} isn't implemented yet")]
-    NotImplemented(&'static str),
-
     #[error("images can't be shown in a terminal; pipe them into another program, or write them to a file")]
     Terminal,
 
@@ -150,8 +147,6 @@ impl Writers {
 
                     vec![spawn(pool_ref, move || status::write(interval, stream, receiver))]
                 }
-
-                Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
             };
 
             writers.push(Writer { frames, threads });

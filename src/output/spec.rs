@@ -1,7 +1,5 @@
 //! Parsing of `-o`, as `[FORMAT[,KEY=VALUE]...:]TARGET`.
 
-#![expect(dead_code, reason = "parsed outputs aren't used until the writers are implemented")]
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -12,7 +10,7 @@ use strum::VariantNames;
 use super::format::{ImageFormat, ImageFormatName, OptionError, PpmFormat};
 
 /// Every name that can come before the target.
-const FORMAT_NAMES: &str = const_str::concat!(const_str::join!(ImageFormatName::VARIANTS, ", "), ", status, saved");
+const FORMAT_NAMES: &str = const_str::concat!(const_str::join!(ImageFormatName::VARIANTS, ", "), ", status");
 
 pub const HELP: &str = "\
 Where to write frames, or text about them, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
@@ -23,8 +21,6 @@ Formats:
   raw       uncompressed 8-bit RGB with no headers
   status    lines like \"frame=420 fps=390 time=1077\" instead of images, with time in milliseconds
             interval=SECONDS between lines, or 0 for every frame (default: 0.5)
-  saved     the path of each image file, one per line, as soon as it's completely written. Needs another output that
-            writes one file per frame
 
 Without a format, the target's extension decides, or ppm for stdout.
 
@@ -48,8 +44,7 @@ Examples:
   -o out/{frame:05}_{time:08}.png        out/00042_00000107.png
   -o png,compression=high:out/{}.png     out/42.png, compressed as much as possible
   -o ppm:-                               every frame to stdout, for piping into other programs
-  -o status:/dev/stderr                  status in the terminal
-  -o out/{:05}.png -o saved:-            images, and their paths to stdout for tools like xargs";
+  -o status:/dev/stderr                  status in the terminal";
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum OutputError {
@@ -87,9 +82,6 @@ pub enum Output {
 
     /// A line of text about a frame, at most once per interval.
     Status { interval: Duration, stream: Stream },
-
-    /// The paths of finished files from every [`ImageTarget::Files`] output.
-    Saved { stream: Stream },
 }
 impl Output {
     /// Where everything is written, unless there's one file per frame.
@@ -99,8 +91,7 @@ impl Output {
                 target: ImageTarget::Stream(stream),
                 ..
             }
-            | Self::Status { stream, .. }
-            | Self::Saved { stream } => Some(stream),
+            | Self::Status { stream, .. } => Some(stream),
             Self::Images {
                 target: ImageTarget::Files(_),
                 ..
@@ -131,19 +122,12 @@ impl FromStr for Output {
 
         let target: ImageTarget = target.parse()?;
 
-        let stream = |target| match target {
-            ImageTarget::Stream(stream) => Ok(stream),
-            ImageTarget::Files(_) => Err(OutputError::NotImages(name)),
-        };
-
         Ok(match format {
             Format::Image(format) => Self::Images { format, target },
-            Format::Status { interval } => Self::Status {
-                interval,
-                stream: stream(target)?,
-            },
-            Format::Saved => Self::Saved {
-                stream: stream(target)?,
+
+            Format::Status { interval } => match target {
+                ImageTarget::Stream(stream) => Self::Status { interval, stream },
+                ImageTarget::Files(_) => return Err(OutputError::NotImages(name)),
             },
         })
     }
@@ -163,7 +147,6 @@ fn split_format(text: &str) -> Option<(&str, &str)> {
 enum Format {
     Image(ImageFormat),
     Status { interval: Duration },
-    Saved,
 }
 impl Format {
     /// The format with default options.
@@ -172,7 +155,6 @@ impl Format {
             "status" => Some(Self::Status {
                 interval: Duration::from_millis(500),
             }),
-            "saved" => Some(Self::Saved),
             name => Some(Self::Image(name.parse::<ImageFormatName>().ok()?.into())),
         }
     }
@@ -181,7 +163,6 @@ impl Format {
         match self {
             Self::Image(format) => ImageFormatName::from(format).into(),
             Self::Status { .. } => "status",
-            Self::Saved => "saved",
         }
     }
 
@@ -414,7 +395,7 @@ mod tests {
 
     #[test]
     fn format_names_are_consistent() {
-        assert_eq!(FORMAT_NAMES, "png, ppm, raw, status, saved");
+        assert_eq!(FORMAT_NAMES, "png, ppm, raw, status");
 
         for name in FORMAT_NAMES.split(", ") {
             assert!(name.len() > 1, "{name} would be taken as a Windows drive");
@@ -491,18 +472,8 @@ mod tests {
     }
 
     #[test]
-    fn saved() {
-        assert_eq!(parse("saved:list"), Ok(Output::Saved { stream: path("list") }));
-        assert_eq!(parse("saved:-"), Ok(Output::Saved { stream: Stream::Stdout }));
-        assert_eq!(parse("saved:{}.txt"), Err(OutputError::NotImages("saved")));
-        assert!(matches!(parse("saved,interval=1:list"), Err(OutputError::Option(OptionError::Unknown { .. }))));
-    }
-
-    #[test]
-    fn text_formats_need_a_name() {
-        for text in ["log.status", "log.saved"] {
-            assert_eq!(parse(text), Err(OutputError::NoFormat(text.to_owned())));
-        }
+    fn status_needs_its_name() {
+        assert_eq!(parse("log.status"), Err(OutputError::NoFormat("log.status".to_owned())));
     }
 
     #[test]
