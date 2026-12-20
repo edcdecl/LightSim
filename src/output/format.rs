@@ -32,8 +32,8 @@ impl ImageFormat {
     pub fn write(&mut self, frame: &Frame, to: &mut impl Write) -> io::Result<()> {
         match self {
             Self::Png(format) => format.write(frame, to),
-            Self::Ppm(format) => format.write(frame, to),
-            Self::Raw(format) => format.write(frame, to),
+            Self::Ppm(PpmFormat) => PpmFormat::write(frame, to),
+            Self::Raw(RawFormat) => RawFormat::write(frame, to),
         }
     }
 }
@@ -137,8 +137,7 @@ pub enum Compression {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PpmFormat;
 impl PpmFormat {
-    #[expect(clippy::unused_self, reason = "every format is written the same way")]
-    fn write(&self, frame: &Frame, to: &mut impl Write) -> io::Result<()> {
+    fn write(frame: &Frame, to: &mut impl Write) -> io::Result<()> {
         let Size { width, height } = frame.size;
 
         write!(to, "P6\n{width} {height}\n255\n")?;
@@ -150,8 +149,7 @@ impl PpmFormat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawFormat;
 impl RawFormat {
-    #[expect(clippy::unused_self, reason = "every format is written the same way")]
-    fn write(&self, frame: &Frame, to: &mut impl Write) -> io::Result<()> {
+    fn write(frame: &Frame, to: &mut impl Write) -> io::Result<()> {
         to.write_all(&frame.pixels)
     }
 }
