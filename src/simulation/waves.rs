@@ -30,12 +30,6 @@ impl Waves {
     }
 }
 
-/// Where the light source is. The row is numbered like in [`BandRows`].
-pub struct LightSource {
-    pub row: usize,
-    pub columns: Range<usize>,
-}
-
 /// One color of one band. Colors never affect each other.
 pub struct Channel {
     pub waves: Waves,
@@ -59,21 +53,22 @@ impl Channel {
         }
     }
 
-    /// Runs one step for each of the `light_heights`, which are `None` once the light is off.
+    /// Runs one step for each of the `light_heights`, which are `None` once the light is off. `lights` has the columns that
+    /// light comes from, for each row.
     pub fn advance(
         &mut self,
         rows: &BandRows,
-        light: Option<&LightSource>,
+        lights: &[Vec<Range<usize>>],
         light_heights: &[Option<f32>],
         exposure: f32,
     ) {
         for action in PassScheduler::new(rows, light_heights.len()) {
             match action {
                 Action::Move { row, step } => {
-                    if let (Some(light), Some(light_height)) = (light, light_heights[step])
-                        && light.row == row
-                    {
-                        self.row_height(row)[light.columns.clone()].fill(light_height);
+                    if let Some(light_height) = light_heights[step] {
+                        for columns in &lights[row] {
+                            self.row_height(row)[columns.clone()].fill(light_height);
+                        }
                     }
 
                     self.move_row(row);

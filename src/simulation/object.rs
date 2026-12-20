@@ -2,13 +2,37 @@
 
 use std::ops::Range;
 
-use super::settings::CLEAR_MASS;
+use super::scene::to_f64;
+use super::settings::{CLEAR_MASS, Size};
 
 /// Something with a shape and a material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Object {
     pub shape: Shape,
     pub material: Material,
+}
+impl Object {
+    /// The object that's used if nothing else is asked for: a disc in the largest square that fits in the middle of the grid.
+    /// Very small grids don't have one.
+    #[must_use]
+    pub fn default_for(size: Size, material: Material) -> Option<Self> {
+        let (left, top, square) = size.square_in_the_middle();
+
+        if square < 4 {
+            return None;
+        }
+
+        // the disc sits one pixel right of center
+        let center = Point {
+            x: to_f64(left + square / 2 + 1),
+            y: to_f64(top + square / 2),
+        };
+
+        Some(Self {
+            shape: Shape::circle(center, to_f64(square / 4)),
+            material,
+        })
+    }
 }
 
 /// All numbers are in pixels, from the top left corner of the picture.

@@ -57,4 +57,13 @@ impl Size {
             height: side,
         }
     }
+
+    /// Left, top and side of the largest square that fits in the middle.
+    pub(super) fn square_in_the_middle(self) -> (usize, usize, usize) {
+        let width = self.width.get() as usize;
+        let height = self.height.get() as usize;
+        let side = width.min(height);
+
+        ((width - side) / 2, (height - side) / 2, side)
+    }
 }

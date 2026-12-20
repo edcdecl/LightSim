@@ -1,10 +1,11 @@
 //! A part of the grid that's simulated by one thread.
 
 use std::array;
+use std::ops::Range;
 
 use super::rows::{BandRows, pixels};
 use super::scene::Scene;
-use super::waves::{Channel, LightSource, Waves};
+use super::waves::{Channel, Waves};
 use super::settings::Settings;
 
 /// Some neighboring rows of the grid, with copies of the rows around them.
@@ -17,8 +18,8 @@ pub struct Band {
 
     pub channels: [Channel; 3],
 
-    /// If it's in this band or its padding.
-    light: Option<LightSource>,
+    /// For each row, also in the padding, the columns that light comes from.
+    lights: Vec<Vec<Range<usize>>>,
 }
 impl Band {
     /// `first_row` is where the band starts in the grid.
@@ -27,6 +28,7 @@ impl Band {
 
         // the material of each pixel. Outside of the grid, it doesn't matter what this is
         let mut grid_pixels = vec![0; width * rows.total()];
+        let mut lights = vec![vec![]; rows.total()];
 
         for (row, pixels) in grid_pixels.chunks_mut(width).enumerate() {
             let Some(grid_row) = (first_row + row).checked_sub(rows.padding) else {
@@ -35,6 +37,7 @@ impl Band {
 
             if grid_row < scene.height {
                 pixels.copy_from_slice(&scene.pixels[grid_row * width..][..width]);
+                lights[row].clone_from(&scene.lights[grid_row]);
             }
         }
 
@@ -55,21 +58,12 @@ impl Band {
             Channel::new(width, &rows, mass, remaining_speed)
         });
 
-        let light = match (scene.light_row + rows.padding).checked_sub(first_row) {
-            Some(row) if row < rows.total() => Some(LightSource {
-                row,
-                columns: scene.light_columns.clone(),
-            }),
-
-            _ => None,
-        };
-
         Self {
             width,
             rows,
             tint,
             channels,
-            light,
+            lights,
         }
     }
 
@@ -77,7 +71,7 @@ impl Band {
     /// be more steps than rows of padding.
     pub fn advance(&mut self, light_heights: &[Option<f32>], exposure: f32) {
         for channel in &mut self.channels {
-            channel.advance(&self.rows, self.light.as_ref(), light_heights, exposure);
+            channel.advance(&self.rows, &self.lights, light_heights, exposure);
         }
     }
 

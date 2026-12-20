@@ -16,6 +16,7 @@ use self::settings::Settings;
 
 mod band;
 mod draw;
+pub mod light;
 pub mod object;
 mod rows;
 pub mod scene;
@@ -207,6 +208,7 @@ impl Simulation {
 
 #[cfg(test)]
 mod tests {
+    use super::light::Light;
     use super::object::{Material, Object, Point, Shape};
     use super::settings::{DEFAULT_SETTINGS, Size};
     use super::*;
@@ -313,7 +315,7 @@ mod tests {
 
     /// The sum of each color behind the wall.
     fn light_behind(objects: &[Object]) -> [u32; 3] {
-        let scene = Scene::new(size(SIDE, SIDE), objects).unwrap();
+        let scene = Scene::new(size(SIDE, SIDE), objects, &[Light::default_for(size(SIDE, SIDE))]).unwrap();
         let mut sums = [0; 3];
 
         for pixel in &draw_scene(&scene, 3, 150)[50 * SIDE as usize..] {
@@ -323,6 +325,30 @@ mod tests {
         }
 
         sums
+    }
+
+    #[test]
+    fn direction_of_the_light_does_not_matter() {
+        let draw = |from: [f64; 2], to: [f64; 2]| {
+            let [from, to] = [from, to].map(|[x, y]| Point { x, y });
+            let scene = Scene::new(size(SIDE, SIDE), &[], &[Light { from, to }]).unwrap();
+
+            draw_scene(&scene, 3, 35)
+        };
+
+        let flat = draw([40.0, 45.0], [60.0, 45.0]);
+        let upright = draw([45.0, 60.0], [45.0, 40.0]);
+        assert!(flat.iter().any(|pixel| pixel[0] > 200));
+
+        for row in 0..SIDE as usize {
+            for column in 0..SIDE as usize {
+                let a = flat[row * SIDE as usize + column];
+                let b = upright[column * SIDE as usize + row];
+
+                // neighbors are added up in a different order
+                assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1), "{row} {column}: {a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
@@ -354,7 +380,13 @@ mod tests {
             material: Material::GLASS,
         });
 
-        let scene = Scene::new(size(SIDE, SIDE), &objects).unwrap();
+        // this one crosses several bands, and the wall
+        let light = Light {
+            from: Point { x: 70.0, y: 5.0 },
+            to: Point { x: 95.0, y: 90.0 },
+        };
+
+        let scene = Scene::new(size(SIDE, SIDE), &objects, &[Light::default_for(size(SIDE, SIDE)), light]).unwrap();
         let expected = draw_scene(&scene, 1, 200);
 
         for threads in [2, 3, 7, 16] {

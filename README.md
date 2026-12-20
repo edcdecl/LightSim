@@ -99,6 +99,25 @@ Shapes are `circle`, `ellipse`, `rectangle` and `polygon`, and materials are `gl
 with `mass`, `absorb` and `tint`. Objects made of the same material can overlap, to make new shapes. `--object none` leaves
 out the disc, and `light-sim --help` has the details.
 
+### Lights
+
+`--light` replaces the light at the top, and can be given more than once too. `X/Y` is a point, and `X/Y/X/Y` is a line that
+shines to both sides:
+
+![Two points of light make a fan of bright and dark stripes, and a beam that shines to the right through a glass disc](docs/lights.jpg)
+
+```sh
+# the double-slit experiment. The black strip at the edge keeps light from coming back in on the other side
+light-sim --light 60/370 --light 60/430 --light-period 16 --exposure 0.008 \
+          --object rectangle,x=10,y=400,width=20,height=800,absorb=0.1,tint=0 -o - | ffplay -
+
+# a beam to the right, with something black behind it
+light-sim --light 100/300/100/420 --object rectangle,x=92,y=360,width=12,height=150,material=black \
+          --object circle,x=400,y=420,radius=160 -o - | ffplay -
+```
+
+Single points and slanted lines look best with a longer `--light-period`, because short waves are barely bigger than a pixel.
+
 ### Tips
 
 - **Process each image as soon as it's finished**, with GNU tar. The command gets the image on stdin, and its name in

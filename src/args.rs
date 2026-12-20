@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Material, Object, Scene, SceneError, Settings, Size};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Light, Material, Object, Point, Scene, SceneError, Settings, Size};
 
 use crate::object_spec::{self, ObjectSpec};
 use crate::output::spec::{self, Output, Stream};
@@ -54,6 +54,16 @@ pub struct Args {
     /// Simulation threads [default: one per physical core]
     #[arg(long)]
     pub threads: Option<NonZeroUsize>,
+
+    /// Where light comes from, in pixels from the top left corner: a point, or a line that shines to both sides. Can be given more
+    /// than once [default: a line at the top left]
+    #[arg(
+        long = "light",
+        value_name = "X/Y[/X/Y]",
+        allow_hyphen_values = true,
+        value_parser = parse_light
+    )]
+    pub lights: Vec<Light>,
 
     /// Number of steps the light stays on for
     #[arg(long, default_value_t = DEFAULT_SETTINGS.light_steps)]
@@ -145,10 +155,16 @@ impl Args {
         }
 
         if self.objects.is_empty() {
-            Ok(Scene::with_disc(self.size, self.glass()))
-        } else {
-            Ok(Scene::new(self.size, &objects)?)
+            objects.extend(Object::default_for(self.size, self.glass()));
         }
+
+        let mut lights = self.lights.clone();
+
+        if lights.is_empty() {
+            lights.push(Light::default_for(self.size));
+        }
+
+        Ok(Scene::new(self.size, &objects, &lights)?)
     }
 }
 
@@ -184,6 +200,9 @@ enum ValueError {
     #[error("must be a number above 0")]
     NotPositive,
 
+    #[error("must be X/Y for a point, or X/Y/X/Y for a line")]
+    InvalidLight,
+
     #[error("must be three numbers separated by commas")]
     InvalidColorShifts,
 }
@@ -208,6 +227,28 @@ fn parse_interval(text: &str) -> Result<Duration, ValueError> {
         Ok(interval)
     } else {
         Err(ValueError::InvalidInterval)
+    }
+}
+
+fn parse_light(text: &str) -> Result<Light, ValueError> {
+    let mut numbers = Vec::new();
+
+    for number in text.split('/') {
+        match number.parse::<f64>() {
+            Ok(number) if number.is_finite() => numbers.push(number),
+            _ => return Err(ValueError::InvalidLight),
+        }
+    }
+
+    match numbers[..] {
+        [x, y] => Ok(Light::point(Point { x, y })),
+
+        [from_x, from_y, to_x, to_y] => Ok(Light {
+            from: Point { x: from_x, y: from_y },
+            to: Point { x: to_x, y: to_y },
+        }),
+
+        _ => Err(ValueError::InvalidLight),
     }
 }
 
@@ -321,6 +362,22 @@ mod tests {
         for value in ["-1", "nan", "inf", "fast", ""] {
             assert_eq!(interval(&[&format!("--status={value}")]), None, "{value}");
         }
+    }
+
+    #[test]
+    fn lights() {
+        let [a, b] = [[1.0, -2.5], [3.0, 4.0]].map(|[x, y]| Point { x, y });
+
+        assert_eq!(parse_light("1/-2.5"), Ok(Light::point(a)));
+        assert_eq!(parse_light("1/-2.5/3/4"), Ok(Light { from: a, to: b }));
+
+        for text in ["", "1", "1/2/3", "1/2/3/4/5", "1/", "1/nan", "1,2"] {
+            assert_eq!(parse_light(text), Err(ValueError::InvalidLight), "{text}");
+        }
+
+        let args = Args::parse_from(["light-sim", "-o", "-", "--light", "-5/5/5/5", "--light", "900/5"]);
+        assert_eq!(args.lights.len(), 2);
+        assert_eq!(args.validate().unwrap_err(), ArgsError::Scene(SceneError::NoLight(2)));
     }
 
     #[test]
