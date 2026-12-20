@@ -3,6 +3,16 @@
 What was learned while working on this, so that nobody has to find it out twice. Plans are in `ROADMAP.md`, and how to use the
 program is in `README.md`.
 
+## What matters
+
+This is for watching waves move, because it looks cool. It isn't for science. **Pictures only have to look about the same after a
+change, not be the same bit for bit**, so rounding differently is fine if it makes something faster or simpler. What isn't fine is
+anything that can be seen by looking: noise, stripes, seams between bands, waves that grow, or light that moves differently.
+
+Checksums and exact comparisons are tools for changes that aren't *supposed* to change anything. They aren't a goal, and a
+different checksum is no reason to reject an idea. The number of threads still shouldn't change the picture, because that's the
+easiest way to find mistakes between bands.
+
 ## The simulation
 
 ### The rule
@@ -135,10 +145,14 @@ light-sim --frames 60 -o png:- | sha256sum                      # starts with 52
 light-sim --frames 60 --edge classic -o png:- | sha256sum       # starts with 4d18d43fec3ab710
 ```
 
-Write down the new ones whenever the pictures are supposed to change. The second one is from before `--edge` existed.
+A change that rounds differently gives new checksums, and that's fine. Then compare the pictures: look at them, and check that
+colors are only off by a little. `tests/reference.rs` allows 1, which can be raised if there's a reason to.
 
-**For changes to `advance()`**, build a small program that depends on the old and the new library, and compare every pixel. Two
-crates can't have the same name *and* version, so give the old copy another name. These cases have found mistakes, or would have:
+Write down the new ones whenever the pictures change. The second one is from before `--edge` existed.
+
+**For changes to `advance()` that shouldn't change the result**, build a small program that depends on the old and the
+new library, and compare every pixel. Two crates can't have the same name *and* version, so give the old copy another name.
+These cases have found mistakes, or would have:
 
 - all heights from 1 to 40 and a few larger ones, with widths of 1, 2, 7, 33 and 64
 - 1, 2, 3, 5, 8 and 13 threads, so also more threads than rows
@@ -204,6 +218,17 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 
   Short runs are slow, and where it starts to be worth it depends on the size of the grid. The array's speed doesn't depend on
   the scene.
+- **Storing `mass` as a byte per pixel** was tried next: one that chooses between two masses, and a palette, where it's an index
+  into up to 8 masses that AVX2 looks up with one instruction. Compared to the array, at 1920x1080 with 16 threads, in two rounds:
+
+  | Scene | Runs | Two masses | Palette |
+  |---|---|---|---|
+  | One disc | -22 / -24% | -14 / -15% | -15 / -14% |
+  | Circles, 4 pixels wide | +27 / +25% | -19 / -17% | -19 / -19% |
+  | Rows with 5 masses | -17 / -17% | -1 / -1% | -21 / -20% |
+
+  The palette is the only one that helps in all of them. At 3840x2160 with runs of about 4 pixels, it was 24% and 6% slower in
+  two noisy measurements, which still has to be checked.
 - Longer passes mean more overlap between bands. 8 steps were 16% *slower* at 800x800, where each band has 50 rows. See
   `pass_steps()`.
 - Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.

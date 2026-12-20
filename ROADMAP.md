@@ -1,6 +1,35 @@
 # Roadmap
 
-## 4. `--edge`
+## 1. Speed at large sizes
+
+Pictures don't have to stay the same bit for bit, as long as they look about the same. See `NOTES.md`.
+
+- [x] Temporal blocking: run several steps on a few rows at a time while they're still in the cache. This more than doubled
+      the speed at 1920x1080, and made it over 5 times as fast at 3840x2160
+- [x] Try ways to store `mass` in less memory than a float for each pixel. The results are in `NOTES.md`, and the palette won
+- [ ] Palette: up to 8 masses for each row, and a byte per pixel that says which one it has. AVX2 only, through
+      `fearless_simd`. Rows with more masses, and CPUs without AVX2, keep the array
+- [ ] Add a scene with many objects to `cargo bench`
+- [ ] Measure `pass_steps()` again, because longer passes may fit into the cache
+
+## 2. Saving and resuming
+
+Two flags that do what they sound like, at the start and the end of the program. No streaming, and no saving in between.
+
+The file only has the waves, not the scene. To continue, run the same command again with `--sim-resume`. That way, there's no
+need to save objects and settings, or to decide whether the file or the command line wins, and anything can be changed in
+between.
+
+- [ ] `--sim-save FILE` saves at the end of the run, also after the first Ctrl-C or when an output is closed
+- [ ] `--sim-resume FILE` continues from there. A different size is an error
+- [ ] The file has a version, the size, the number of steps and frames, and the height, velocity and accumulated light of the whole
+      grid as 32-bit floats. Nothing about bands or threads, so the CPU and the GPU can read each other's files
+- [ ] Frame numbers continue, so that a resumed run doesn't overwrite its first images
+- [ ] Write to `FILE.tmp` and rename it, so that a crash can't destroy the file that was resumed from
+- [ ] Test that a resumed run matches an uninterrupted one, with different numbers of threads
+- [ ] README, including compressing the file with `zstd`
+
+## 3. `--edge`
 
 Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
 long line. The C++ version does this too. It was hard to see until lights could be near the sides.
@@ -17,50 +46,21 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
 - [ ] Make `bye` the default, with new pictures and checksums
 
-## 5. Saving and resuming
-
-Two flags that do what they sound like, at the start and the end of the program. No streaming, and no saving in between.
-
-- [ ] `--sim-save FILE` saves at the end of the run, also after the first Ctrl-C or when an output is closed
-- [ ] `--sim-resume FILE` continues from there
-- [ ] The file has the size, height, velocity and accumulated light of the whole grid (not of bands, so the number of threads
-      doesn't matter), the number of steps and frames, and the settings, objects, lights and `--edge`
-- [ ] Anything that's given on the command line replaces what's in the file. `clap` can tell what was given with
-      `value_source()`
-- [ ] Frame numbers continue, so that a resumed run doesn't overwrite its first images
-- [ ] Write to a temporary file and rename it, with normal permissions (`tempfile` makes files that only the user can read).
-      Saving to the file that was resumed from has to work
-- [ ] Test that a resumed run matches an uninterrupted one exactly, with different numbers of threads
-- [ ] README, including compressing the file with `zstd`
-- [ ] Second step: resume at a different size, as more or less room around the same scene. Waves go in the middle, and
-      objects and lights move with them. No zooming, because waves are only a few pixels long. An error if the scene
-      doesn't fit
-
-## 6. Speed at large sizes
-
-- [x] Temporal blocking: run several steps on a few rows at a time while they're still in the cache. This more than doubled
-      the speed at 1920x1080, and made it over 5 times as fast at 3840x2160
-- [ ] Store `mass` in less memory than a float for each pixel. The pictures have to stay exactly the same, with any custom
-      materials. First results are in `NOTES.md`
-  - [x] Try runs of pixels with the same mass: 20-30% less time at 1920x1080 in simple scenes, but much slower in busy ones
-  - [ ] Try a byte per pixel that chooses between two masses, for each row that has at most two
-  - [ ] Try a byte per pixel that's an index into a table of up to 8 masses, with intrinsics through `fearless_simd`
-  - [ ] Choose one, and keep the array for rows that it can't do or where it's slower. An enum for each row, not generics
-  - [ ] Add a scene with many objects to `cargo bench`
-- [ ] Measure `pass_steps()` again after that, because longer passes may fit into the cache
-- [ ] Try the same for `remaining_speed`
-
-## 7. GPU version
+## 4. GPU version
 
 - [ ] Simulate and draw with `wgpu`, behind the same `advance()` and `render()`
 - [ ] Option to choose between CPU and GPU
+- [ ] All edges, not only `reflect`
 - [ ] Compare the pictures with the CPU version's. Small rounding differences are fine
 - [ ] Resume simulations from the CPU on the GPU, and the other way around
+- [ ] Try 16-bit floats for the waves and `mass`, and check that waves still look right after thousands of steps
 - [ ] Measure it against the CPU, especially at large sizes
 - [ ] Only then decide if using Vulkan directly with `ash` is worth it
 
 ## Maybe later
 
+- [ ] Store `remaining_speed` like `mass`
+- [ ] Resume at a different size, as more or less room around the same scene
 - [ ] More image formats: JPEG, WebP, TIFF, BMP and QOI
 - [ ] Read format options like `compression=` with `serde` once there are more than a few
 - [ ] More wavelengths than red, green and blue, for a smooth rainbow. They'd be mixed down to sRGB when drawing, and the time
@@ -89,7 +89,7 @@ light-sim | imgtee out/{:05}.png frames.tar '|ffplay -'
 
 How everything works, how to check and measure changes, and what was learned along the way is in `NOTES.md`.
 
-**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `image` should only get the formats that are needed.
+**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `bytemuck` is for saving, and `tempfile` can go. `image` should only get the formats that are needed.
 
 ## Decided against
 
