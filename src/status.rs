@@ -1,36 +1,6 @@
-//! Writes a line of text about the current frame now and then.
+//! Lines of text about how the run is going.
 
-use std::io::Write;
 use std::time::Duration;
-
-use crossbeam::channel::Receiver;
-
-use super::Error;
-use super::frame::FrameRef;
-use super::target::OpenStream;
-
-pub fn write(interval: Duration, mut stream: OpenStream, frames: Receiver<FrameRef>) -> Result<(), Error> {
-    let mut status = Status::new(interval);
-
-    let mut write_line = |line: Option<String>| match line {
-        Some(line) => stream.write(|to| to.write_all(line.as_bytes())),
-        None => Ok(()),
-    };
-
-    for frame_ref in frames {
-        let now = Moment {
-            frame: frame_ref.index,
-            time: frame_ref.time,
-        };
-
-        // writing can take a while, and the simulation might need the buffer
-        drop(frame_ref);
-
-        write_line(status.update(now))?;
-    }
-
-    write_line(status.finish())
-}
 
 /// A point in the run, right after a frame was drawn.
 #[derive(Clone, Copy)]
@@ -40,7 +10,7 @@ struct Moment {
 }
 
 /// Decides when there should be a line, and what it says.
-struct Status {
+pub struct Status {
     interval: Duration,
 
     /// What the last line was about.
@@ -50,7 +20,7 @@ struct Status {
     skipped: Option<Moment>,
 }
 impl Status {
-    fn new(interval: Duration) -> Self {
+    pub fn new(interval: Duration) -> Self {
         Self {
             interval,
             written: None,
@@ -59,7 +29,9 @@ impl Status {
     }
 
     /// Returns a line if this is the first frame, or if it's been long enough since the last line.
-    fn update(&mut self, now: Moment) -> Option<String> {
+    pub fn update(&mut self, frame: u64, time: Duration) -> Option<String> {
+        let now = Moment { frame, time };
+
         let is_due = self
             .written
             .is_none_or(|written| now.time.saturating_sub(written.time) >= self.interval);
@@ -73,7 +45,7 @@ impl Status {
     }
 
     /// Returns a line about the last frame, unless it already had one.
-    fn finish(&mut self) -> Option<String> {
+    pub fn finish(&mut self) -> Option<String> {
         self.skipped.map(|last| self.line(last))
     }
 
@@ -108,12 +80,7 @@ mod tests {
 
         let mut lines: Vec<_> = (0..)
             .zip(times)
-            .filter_map(|(frame, &time)| {
-                status.update(Moment {
-                    frame,
-                    time: Duration::from_millis(time),
-                })
-            })
+            .filter_map(|(frame, &time)| status.update(frame, Duration::from_millis(time)))
             .collect();
 
         lines.extend(status.finish());

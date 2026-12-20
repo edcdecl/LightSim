@@ -9,25 +9,24 @@ use strum::VariantNames;
 
 use super::format::{ImageFormat, ImageFormatName, OptionError, PpmFormat};
 
-/// Every name that can come before the target.
-const FORMAT_NAMES: &str = const_str::concat!(const_str::join!(ImageFormatName::VARIANTS, ", "), ", status");
+/// Every name that can come before the target. None can be a single letter, because `split_format` takes those as Windows
+/// drives.
+const FORMAT_NAMES: &str = const_str::join!(ImageFormatName::VARIANTS, ", ");
 
 pub const HELP: &str = "\
-Where to write frames, or text about them, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
+Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
 
 Formats:
   png       compression=none|fastest|fast|balanced|high (default: fast)
   ppm       uncompressed, with a small header on each frame
   raw       uncompressed 8-bit RGB with no headers
-  status    lines like \"frame=420 fps=390 time=1077\" instead of images, with time in milliseconds
-            interval=SECONDS between lines, or 0 for every frame (default: 0.5)
 
 Without a format, the target's extension decides, or ppm for stdout.
 
 Targets:
   -                stdout
-  out/{:05}.png    one file per frame (see below), only for images
-  anything else    one file or pipe that everything is written to
+  out/{:05}.png    one file per frame (see below)
+  anything else    one file or pipe that every frame is written to
 
 File names:
   To write each frame to its own file, put the frame number in the path. These are replaced for every frame:
@@ -43,8 +42,7 @@ Examples:
   -o out/{:05}.png                       out/00042.png
   -o out/{frame:05}_{time:08}.png        out/00042_00000107.png
   -o png,compression=high:out/{}.png     out/42.png, compressed as much as possible
-  -o ppm:-                               every frame to stdout, for piping into other programs
-  -o status:/dev/stderr                  status in the terminal";
+  -o ppm:-                               every frame to stdout, for piping into other programs";
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum OutputError {
@@ -71,64 +69,33 @@ pub enum OutputError {
 
     #[error("'{0}' needs the frame number as well, because frames can have the same time")]
     TimeWithoutFrame(String),
-
-    #[error("{0} can't be split into one file per frame")]
-    NotImages(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Output {
-    Images { format: ImageFormat, target: ImageTarget },
-
-    /// A line of text about a frame, at most once per interval.
-    Status { interval: Duration, stream: Stream },
-}
-impl Output {
-    /// Where everything is written, unless there's one file per frame.
-    pub fn stream(&self) -> Option<&Stream> {
-        match self {
-            Self::Images {
-                target: ImageTarget::Stream(stream),
-                ..
-            }
-            | Self::Status { stream, .. } => Some(stream),
-            Self::Images {
-                target: ImageTarget::Files(_),
-                ..
-            } => None,
-        }
-    }
+pub struct Output {
+    pub format: ImageFormat,
+    pub target: Target,
 }
 impl FromStr for Output {
     type Err = OutputError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let (format, target) = match split_format(text) {
-            Some((format, target)) => (Some(Format::parse(format)?), target),
-            None => (None, text),
+            Some((format, target)) => (parse_format(format)?, target),
+            None if text == "-" => (ImageFormat::Ppm(PpmFormat), text),
+            None => {
+                let name: ImageFormatName = Path::new(text)
+                    .extension()
+                    .and_then(|extension| extension.to_str()?.parse().ok())
+                    .ok_or_else(|| OutputError::NoFormat(text.to_owned()))?;
+
+                (name.into(), text)
+            }
         };
 
-        let format = match format {
-            Some(format) => format,
-            None if target == "-" => Format::Image(ImageFormat::Ppm(PpmFormat)),
-            None => Path::new(target)
-                .extension()
-                .and_then(|extension| extension.to_str()?.parse::<ImageFormatName>().ok())
-                .map(|name| Format::Image(name.into()))
-                .ok_or_else(|| OutputError::NoFormat(target.to_owned()))?,
-        };
-
-        let name = format.name();
-
-        let target: ImageTarget = target.parse()?;
-
-        Ok(match format {
-            Format::Image(format) => Self::Images { format, target },
-
-            Format::Status { interval } => match target {
-                ImageTarget::Stream(stream) => Self::Status { interval, stream },
-                ImageTarget::Files(_) => return Err(OutputError::NotImages(name)),
-            },
+        Ok(Self {
+            format,
+            target: target.parse()?,
         })
     }
 }
@@ -142,64 +109,25 @@ fn split_format(text: &str) -> Option<(&str, &str)> {
     (name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some((format, target))
 }
 
-/// What comes before the target. No name can be a single letter, because `split_format` takes those as Windows drives.
-#[derive(Debug)]
-enum Format {
-    Image(ImageFormat),
-    Status { interval: Duration },
-}
-impl Format {
-    /// The format with default options.
-    fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "status" => Some(Self::Status {
-                interval: Duration::from_millis(500),
-            }),
-            name => Some(Self::Image(name.parse::<ImageFormatName>().ok()?.into())),
-        }
+/// Parses `NAME[,KEY=VALUE]...`.
+fn parse_format(text: &str) -> Result<ImageFormat, OutputError> {
+    let mut parts = text.split(',');
+    let name = parts.next().unwrap_or_default();
+
+    let mut format: ImageFormat = name
+        .parse::<ImageFormatName>()
+        .map_err(|_| OutputError::UnknownFormat(name.to_owned()))?
+        .into();
+
+    for option in parts {
+        let (key, value) = option
+            .split_once('=')
+            .ok_or_else(|| OutputError::MalformedOption(option.to_owned()))?;
+
+        format.set_option(key, value)?;
     }
 
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Image(format) => ImageFormatName::from(format).into(),
-            Self::Status { .. } => "status",
-        }
-    }
-
-    /// Parses `NAME[,KEY=VALUE]...`.
-    fn parse(text: &str) -> Result<Self, OutputError> {
-        let mut parts = text.split(',');
-        let name = parts.next().unwrap_or_default();
-        let mut format = Self::from_name(name).ok_or_else(|| OutputError::UnknownFormat(name.to_owned()))?;
-
-        for option in parts {
-            let (key, value) = option
-                .split_once('=')
-                .ok_or_else(|| OutputError::MalformedOption(option.to_owned()))?;
-
-            format.set_option(key, value)?;
-        }
-
-        Ok(format)
-    }
-
-    fn set_option(&mut self, key: &str, value: &str) -> Result<(), OptionError> {
-        match (&mut *self, key) {
-            (Self::Image(format), _) => format.set_option(key, value),
-
-            (Self::Status { interval }, "interval") => {
-                *interval = value
-                    .parse()
-                    .ok()
-                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-                    .ok_or_else(|| OptionError::invalid_value(key, value))?;
-
-                Ok(())
-            }
-
-            _ => Err(OptionError::unknown(self.name(), key)),
-        }
-    }
+    Ok(format)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,14 +147,14 @@ impl fmt::Display for Stream {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ImageTarget {
+pub enum Target {
     /// Every frame is written to the same place.
     Stream(Stream),
 
     /// A separate file for each frame.
     Files(PathTemplate),
 }
-impl FromStr for ImageTarget {
+impl FromStr for Target {
     type Err = OutputError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -371,9 +299,9 @@ mod tests {
 
     /// The format, and the path of frame 7, drawn after 1.234 seconds.
     fn files(text: &str) -> (ImageFormat, String) {
-        let Output::Images {
+        let Output {
             format,
-            target: ImageTarget::Files(template),
+            target: Target::Files(template),
         } = parse(text).unwrap()
         else {
             panic!("{text} isn't one file per frame");
@@ -387,19 +315,19 @@ mod tests {
     }
 
     fn stream(format: ImageFormat, to: &str) -> Output {
-        Output::Images {
+        Output {
             format,
-            target: ImageTarget::Stream(path(to)),
+            target: Target::Stream(path(to)),
         }
     }
 
     #[test]
     fn format_names_are_consistent() {
-        assert_eq!(FORMAT_NAMES, "png, ppm, raw, status");
+        assert_eq!(FORMAT_NAMES, "png, ppm, raw");
 
         for name in FORMAT_NAMES.split(", ") {
             assert!(name.len() > 1, "{name} would be taken as a Windows drive");
-            assert_eq!(Format::from_name(name).unwrap().name(), name);
+            assert_eq!(<&str>::from(name.parse::<ImageFormatName>().unwrap()), name);
             assert!(HELP.contains(&format!("\n  {name} ")), "{name} isn't in the help");
         }
     }
@@ -425,9 +353,9 @@ mod tests {
         for (text, format) in [("-", PPM), ("ppm:-", PPM), ("png:-", fast_png())] {
             assert_eq!(
                 parse(text),
-                Ok(Output::Images {
+                Ok(Output {
                     format,
-                    target: ImageTarget::Stream(Stream::Stdout)
+                    target: Target::Stream(Stream::Stdout)
                 })
             );
         }
@@ -449,31 +377,6 @@ mod tests {
         assert!(matches!(parse("png,compression:a"), Err(OutputError::MalformedOption(_))));
         assert!(matches!(parse("png,size=2:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
         assert!(matches!(parse("ppm,compression=high:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
-    }
-
-    #[test]
-    fn status() {
-        for (text, milliseconds) in [
-            ("status:log", 500),
-            ("status,interval=0:log", 0),
-            ("status,interval=1.5:log", 1500),
-        ] {
-            let interval = Duration::from_millis(milliseconds);
-            let stream = path("log");
-            assert_eq!(parse(text), Ok(Output::Status { interval, stream }));
-        }
-
-        for value in ["-1", "nan", "inf", "fast", ""] {
-            let text = format!("status,interval={value}:log");
-            assert!(matches!(parse(&text), Err(OutputError::Option(OptionError::InvalidValue { .. }))), "{text}");
-        }
-
-        assert_eq!(parse("status:{}.txt"), Err(OutputError::NotImages("status")));
-    }
-
-    #[test]
-    fn status_needs_its_name() {
-        assert_eq!(parse("log.status"), Err(OutputError::NoFormat("log.status".to_owned())));
     }
 
     #[test]

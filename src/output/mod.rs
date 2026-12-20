@@ -8,13 +8,12 @@ use crossbeam::channel::{self, Receiver, Sender, TrySendError};
 
 use self::format::ImageFormat;
 use self::frame::{FrameRef, PoolRef};
-use self::spec::{ImageTarget, Output, PathTemplate, Stream};
+use self::spec::{Target, Output, PathTemplate, Stream};
 use self::target::OpenStream;
 
 pub mod format;
 pub mod frame;
 pub mod spec;
-mod status;
 mod target;
 
 #[derive(Debug, thiserror::Error)]
@@ -111,11 +110,10 @@ impl Writers {
         for output in outputs {
             let (frames, receiver) = channel::bounded(pool_ref.capacity());
 
-            let threads = match output {
-                Output::Images {
-                    format,
-                    target: ImageTarget::Stream(stream),
-                } => {
+            let format = &output.format;
+
+            let threads = match &output.target {
+                Target::Stream(stream) => {
                     let format = format.clone();
                     let stream = OpenStream::open(stream.clone())?;
 
@@ -126,10 +124,7 @@ impl Writers {
                     vec![spawn(pool_ref, move || write_to_stream(format, stream, receiver))]
                 }
 
-                Output::Images {
-                    format,
-                    target: ImageTarget::Files(template),
-                } => {
+                Target::Files(template) => {
                     (0..FILE_THREADS)
                         .map(|_| {
                             let format = format.clone();
@@ -139,13 +134,6 @@ impl Writers {
                             spawn(pool_ref, move || write_to_files(format, &template, receiver))
                         })
                         .collect()
-                }
-
-                Output::Status { interval, stream } => {
-                    let interval = *interval;
-                    let stream = OpenStream::open(stream.clone())?;
-
-                    vec![spawn(pool_ref, move || status::write(interval, stream, receiver))]
                 }
             };
 

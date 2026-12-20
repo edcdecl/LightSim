@@ -10,15 +10,22 @@ use light_sim::Simulation;
 use self::args::Args;
 use self::output::frame::PoolRef;
 use self::output::{Error, Writers};
+use self::status::Status;
 
 mod args;
 mod output;
+mod status;
 
 /// How many frames can be drawn or waiting to be written at once.
 const FRAME_BUFFERS: usize = 4;
 
 /// The exit code that shells give programs that were killed for writing to a closed pipe, which is 128 + SIGPIPE.
 const CLOSED_PIPE: u8 = 141;
+
+/// Writes to stderr. Unlike `eprint!`, this doesn't panic if stderr was closed.
+fn print(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
 
 /// Draws and writes every frame. Fails if an output can't be opened, and otherwise returns what went wrong later.
 fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
@@ -32,6 +39,8 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
         None => Simulation::new(args.size, args.as_settings()),
     };
 
+    let mut status = args.status.map(Status::new);
+
     for index in 0..args.frames.map_or(u64::MAX, NonZeroU64::get) {
         // this also fails if an output ended early
         let Ok(mut frame) = pool_ref.take() else {
@@ -44,6 +53,14 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
         let frame_ref = frame.share(index, start.elapsed());
 
         writers.send(&frame_ref);
+
+        if let Some(line) = status.as_mut().and_then(|status| status.update(frame_ref.index, frame_ref.time)) {
+            print(&line);
+        }
+    }
+
+    if let Some(line) = status.as_mut().and_then(Status::finish) {
+        print(&line);
     }
 
     Ok(writers.finish())
@@ -62,8 +79,7 @@ fn main() -> ExitCode {
     for error in &errors {
         let prefix = if is_closed(error) { "" } else { "error: " };
 
-        // unlike eprintln, this doesn't panic if stderr is what was closed
-        let _ = writeln!(io::stderr(), "{prefix}{error}");
+        print(&format!("{prefix}{error}\n"));
     }
 
     if errors.is_empty() {

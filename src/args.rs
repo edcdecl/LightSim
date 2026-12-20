@@ -2,12 +2,13 @@
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::str::FromStr;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
 
-use crate::output::spec::{self, Output, Stream};
+use crate::output::spec::{self, Output, Stream, Target};
 
 /// Waves with shorter periods than this are too fast for the grid to carry.
 const MIN_LIGHT_PERIOD: f64 = 4.0;
@@ -18,9 +19,21 @@ const MAX_MASS: f32 = 2.0;
 /// Simulates light as waves passing through a glass disc.
 #[derive(Debug, Parser)]
 pub struct Args {
-    /// Where to write frames, or text about them, as [FORMAT[,KEY=VALUE]...:]TARGET
+    /// Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET
     #[arg(short, long = "output", value_name = "OUTPUT", required = true, long_help = spec::HELP)]
     pub outputs: Vec<Output>,
+
+    /// Print lines like "frame=420 fps=390 time=1077" to stderr, with the time in milliseconds. SECONDS is the time
+    /// between lines, or 0 for every frame [default: 0.5]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "0.5",
+        value_parser = parse_interval
+    )]
+    pub status: Option<Duration>,
 
     /// Size of the image in pixels. A single number makes it square
     #[arg(long, value_name = "WIDTHxHEIGHT", default_value = "800", value_parser = parse_size)]
@@ -92,7 +105,7 @@ impl Args {
             }
         }
 
-        if self.outputs.iter().filter(|output| output.stream() == Some(&Stream::Stdout)).count() > 1 {
+        if self.outputs.iter().filter(|output| output.target == Target::Stream(Stream::Stdout)).count() > 1 {
             return Err(ArgsError::MultipleStdout);
         }
 
@@ -120,6 +133,9 @@ enum ValueError {
     #[error("must be a width and height like 1920x1080, or one number above 0")]
     InvalidSize,
 
+    #[error("must be a number of seconds, at least 0")]
+    InvalidInterval,
+
     #[error("must be a number above 0")]
     NotPositive,
 
@@ -141,6 +157,13 @@ fn parse_size(text: &str) -> Result<Size, ValueError> {
 
         None => side(text).map(Size::square),
     }
+}
+
+fn parse_interval(text: &str) -> Result<Duration, ValueError> {
+    text.parse()
+        .ok()
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or(ValueError::InvalidInterval)
 }
 
 fn positive<T: FromStr + PartialOrd + Default + Into<f64> + Copy>(text: &str) -> Result<T, ValueError> {
@@ -217,6 +240,27 @@ mod tests {
 
         for text in ["", "x", "0", "800x", "x600", "0x600", "800x0", "1x2x3", "-1", "800 x 600"] {
             assert_eq!(parse_size(text), Err(ValueError::InvalidSize), "{text}");
+        }
+    }
+
+    #[test]
+    fn status() {
+        let interval = |arguments: &[&str]| {
+            Args::try_parse_from(["light-sim", "-o", "-"].iter().chain(arguments))
+                .map(|args| args.status.map(|interval| interval.as_millis()))
+                .ok()
+        };
+
+        assert_eq!(interval(&[]), Some(None));
+        assert_eq!(interval(&["--status"]), Some(Some(500)));
+        assert_eq!(interval(&["--status=0"]), Some(Some(0)));
+        assert_eq!(interval(&["--status=1.5"]), Some(Some(1500)));
+
+        // the interval needs an equals sign, so that this can't be taken for one
+        assert_eq!(interval(&["--status", "--size", "8"]), Some(Some(500)));
+
+        for value in ["-1", "nan", "inf", "fast", ""] {
+            assert_eq!(interval(&[&format!("--status={value}")]), None, "{value}");
         }
     }
 
