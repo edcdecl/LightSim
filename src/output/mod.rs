@@ -14,6 +14,7 @@ use self::target::OpenStream;
 pub mod format;
 pub mod frame;
 pub mod spec;
+mod status;
 mod target;
 
 #[derive(Debug, thiserror::Error)]
@@ -83,7 +84,12 @@ impl Writers {
                             .collect()
                     }
 
-                    Output::Status { .. } => return Err(Error::NotImplemented("status")),
+                    Output::Status { interval, stream } => {
+                        let interval = *interval;
+                        let stream = OpenStream::open(stream.clone())?;
+
+                        vec![spawn(pool_ref, move || status::write(interval, stream, receiver))]
+                    }
 
                     Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
                 };
