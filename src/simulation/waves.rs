@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use super::rows::{BandRows, pixels};
 use super::schedule::{Action, PassScheduler};
+use super::settings::Edge;
 
 /// How high the waves are at each pixel, and how fast that's changing.
 pub struct Waves {
@@ -61,7 +62,7 @@ impl Channel {
         lights: &[Vec<Range<usize>>],
         light_heights: &[Option<f32>],
         exposure: f32,
-        wrap_sides: bool,
+        edge: Edge,
     ) {
         for action in PassScheduler::new(rows, light_heights.len()) {
             match action {
@@ -81,7 +82,7 @@ impl Channel {
                 }
 
                 Action::Accelerate { row } => {
-                    self.accelerate_row(row, wrap_sides);
+                    self.accelerate_row(row, edge);
                     self.absorb_row(row);
                 }
             }
@@ -113,8 +114,9 @@ impl Channel {
         }
     }
 
-    /// Pulls each pixel toward the average of its neighbors. Neighbors outside of the grid are 0, unless the sides wrap.
-    fn accelerate_row(&mut self, row: usize, wrap_sides: bool) {
+    /// Pulls each pixel toward the average of its neighbors. Neighbors outside of the grid are 0, except at the sides with
+    /// [`Edge::Classic`].
+    fn accelerate_row(&mut self, row: usize, edge: Edge) {
         let Waves { width, height, velocity } = &mut self.waves;
         let width = *width;
 
@@ -143,8 +145,8 @@ impl Channel {
         }
 
         // In memory, the last pixel of the row above is left of the first one, and the first pixel of the row below is right of
-        // the last one, so the loop wraps the sides. Doing these two again keeps the loop simple and vectorized.
-        if !wrap_sides {
+        // the last one, so the loop does what `Edge::Classic` needs. Doing these two again keeps the loop simple and vectorized.
+        if edge != Edge::Classic {
             let (right_of_first, left_of_last) = if last == 0 { (0.0, 0.0) } else { (right[0], left[last]) };
 
             velocity[0] = accelerated(first_velocity, 0, 0.0, right_of_first);

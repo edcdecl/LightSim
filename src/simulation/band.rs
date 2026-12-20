@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use super::rows::{BandRows, pixels};
 use super::scene::Scene;
+use super::settings::Edge;
 use super::waves::{Channel, Waves};
 
 /// Some neighboring rows of the grid, with copies of the rows around them.
@@ -68,9 +69,9 @@ impl Band {
 
     /// Runs one step for each of the `light_heights`. The copies of other bands' rows have to be up to date, and there can't
     /// be more steps than rows of padding.
-    pub fn advance(&mut self, light_heights: &[Option<f32>], exposure: f32, wrap_sides: bool) {
+    pub fn advance(&mut self, light_heights: &[Option<f32>], exposure: f32, edge: Edge) {
         for channel in &mut self.channels {
-            channel.advance(&self.rows, &self.lights, light_heights, exposure, wrap_sides);
+            channel.advance(&self.rows, &self.lights, light_heights, exposure, edge);
         }
     }
 

@@ -73,7 +73,7 @@ The formats are `png`, `ppm` and `raw`. `light-sim --help` explains all options 
 | `--light-steps 1000` | how long the light stays on |
 | `--light-period 12` | the length of the waves |
 | `--exposure 0.001` | how quickly the picture gets brighter |
-| `--wrap-sides` | light that leaves on the left or right comes back on the other side. Otherwise, all edges reflect it |
+| `--edge classic` | light that leaves on the left or right comes back on the other side, a row off, like in the original version. The default is `reflect` |
 | `--status` | prints the speed every half second |
 
 ### Objects

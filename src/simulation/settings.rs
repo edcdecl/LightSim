@@ -3,8 +3,38 @@
 use std::f64::consts::TAU;
 use std::num::NonZeroU32;
 
+use clap::ValueEnum;
+
 /// Mass where there's no object, before the color shift.
 pub const CLEAR_MASS: f32 = 1.0;
+
+/// What happens to light at the edges of the grid.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum Edge {
+    /// It leaves and never comes back
+    Bye,
+
+    /// It comes back on the opposite edge
+    Wrap,
+
+    /// What the original version does: light that leaves on the right comes back on the left, one row further down, and the other
+    /// way around. The top and bottom reflect it. It treated the picture as one long line of pixels, where the end of each row is
+    /// next to the start of the one below
+    Classic,
+
+    /// It bounces back
+    Reflect,
+}
+impl Edge {
+    /// Whether the simulation can do this yet.
+    #[must_use]
+    pub fn is_supported(self) -> bool {
+        match self {
+            Self::Classic | Self::Reflect => true,
+            Self::Bye | Self::Wrap => false,
+        }
+    }
+}
 
 /// How to simulate and draw a scene.
 ///
@@ -23,8 +53,7 @@ pub struct Settings {
     /// Added to the mass for red, green and blue, so that objects bend each color differently.
     pub color_shifts: [f32; 3],
 
-    /// Lets waves that leave on one side come back on the other, shifted by a row. The original C++ version does this.
-    pub wrap_sides: bool,
+    pub edge: Edge,
 }
 impl Settings {
     /// The same as [`Settings::default`], but usable in constants.
@@ -35,7 +64,7 @@ impl Settings {
             light_period: TAU / 0.8,
             exposure: 0.0005,
             color_shifts: [0.06, 0.0, -0.06],
-            wrap_sides: false,
+            edge: Edge::Reflect,
         }
     }
 }

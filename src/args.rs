@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Light, Material, Object, Point, Scene, SceneError, Settings, Size};
+use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Edge, Light, Material, Object, Point, Scene, SceneError, Settings, Size};
 
 use crate::object_spec::{self, ObjectSpec};
 use crate::output::spec::{self, Output, Stream};
@@ -99,9 +99,9 @@ pub struct Args {
     )]
     pub color_shifts: [f32; 3],
 
-    /// Let light that leaves on the left or right come back on the other side, like in the original version
-    #[arg(long)]
-    pub wrap_sides: bool,
+    /// What happens to light at the edges of the picture
+    #[arg(long, value_enum, default_value_t = DEFAULT_SETTINGS.edge)]
+    pub edge: Edge,
 }
 impl Args {
     pub fn as_settings(&self) -> Settings {
@@ -110,7 +110,7 @@ impl Args {
             light_period: self.light_period,
             exposure: self.exposure,
             color_shifts: self.color_shifts,
-            wrap_sides: self.wrap_sides,
+            edge: self.edge,
         }
     }
 
@@ -159,6 +159,10 @@ impl Args {
             return Err(ArgsError::MultipleStdout);
         }
 
+        if !self.edge.is_supported() {
+            return Err(ArgsError::UnsupportedEdge);
+        }
+
         if self.objects.is_empty() {
             objects.extend(Object::default_for(self.size, self.glass()));
         }
@@ -188,6 +192,9 @@ enum ArgsError {
 
     #[error("--object none can't be used together with other objects")]
     NoneAndObjects,
+
+    #[error("this --edge doesn't work yet, only classic and reflect do")]
+    UnsupportedEdge,
 
     #[error(transparent)]
     Scene(#[from] SceneError),

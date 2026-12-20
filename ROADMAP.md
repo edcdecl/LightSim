@@ -55,17 +55,22 @@ Done: `png`, `ppm` and `raw`, to a stream, to one file per frame or in a `tar`, 
 - [x] README: a prism, and realistic glass, which needs a longer `--light-period`
 - [x] `--light X/Y` for a point and `--light X/Y/X/Y` for a line, as often as needed
 
-## 4. `--wrap-sides`
+## 4. `--edge`
 
 Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
 long line. The C++ version does this too. It was hard to see until lights could be near the sides.
 
 - [x] Off by default: the missing neighbor of the first and last pixel of a row is 0, like above and below the grid. Handle
       those two pixels separately, so that the loop for the rest stays vectorized
-- [x] `--wrap-sides` turns the old behavior on
+- [x] `--edge classic` turns the old behavior on. This was `--wrap-sides` at first
 - [x] The reference test turns it on, so it can keep comparing with the C++ version
 - [x] Test that nothing gets from one side to the other without it, also for grids that are 1 or 2 pixels wide
 - [x] README: remove the black strip from the double slit, and make both pictures with lights and objects again if they change
+- [x] Parse `--edge bye|wrap|classic|reflect`. `reflect` is the default until `bye` works, and the ones that
+      don't work yet are errors
+- [ ] `wrap`: light comes back on the opposite edge, in the same row or column. The first and last band become neighbors
+- [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
+- [ ] Make `bye` the default, with new pictures and checksums
 
 ## 5. Saving and resuming
 
@@ -74,7 +79,7 @@ Two flags that do what they sound like, at the start and the end of the program.
 - [ ] `--sim-save FILE` saves at the end of the run, also after the first Ctrl-C or when an output is closed
 - [ ] `--sim-resume FILE` continues from there
 - [ ] The file has the size, height, velocity and accumulated light of the whole grid (not of bands, so the number of threads
-      doesn't matter), the number of steps and frames, and the settings, objects, lights and `--wrap-sides`
+      doesn't matter), the number of steps and frames, and the settings, objects, lights and `--edge`
 - [ ] Anything that's given on the command line replaces what's in the file. `clap` can tell what was given with
       `value_source()`
 - [ ] Frame numbers continue, so that a resumed run doesn't overwrite its first images

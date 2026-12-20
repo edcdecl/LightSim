@@ -54,7 +54,7 @@ impl Simulation {
     ///
     /// # Panics
     ///
-    /// Panics if the threads can't be started.
+    /// Panics if the threads can't be started, or if the edge isn't supported yet.
     #[must_use]
     pub fn new(scene: &Scene, settings: Settings) -> Self {
         let threads = NonZeroUsize::new(num_cpus::get_physical()).unwrap_or(NonZeroUsize::MIN);
@@ -68,9 +68,11 @@ impl Simulation {
     ///
     /// # Panics
     ///
-    /// Panics if the threads can't be started.
+    /// Panics if the threads can't be started, or if the edge isn't supported yet.
     #[must_use]
     pub fn with_threads(scene: &Scene, threads: NonZeroUsize, settings: Settings) -> Self {
+        assert!(settings.edge.is_supported(), "{:?} isn't supported yet", settings.edge);
+
         let &Scene { width, height, .. } = scene;
 
         let band_rows = height.div_ceil(threads.get());
@@ -173,7 +175,7 @@ impl Simulation {
 
             let steps = (first_step..end).take(self.pass_steps).count();
 
-            band.advance(&light_heights[..steps], self.settings.exposure, self.settings.wrap_sides);
+            band.advance(&light_heights[..steps], self.settings.exposure, self.settings.edge);
         }
     }
 
@@ -211,7 +213,7 @@ impl Simulation {
 mod tests {
     use super::light::Light;
     use super::object::{Material, Object, Point, Shape};
-    use super::settings::{DEFAULT_SETTINGS, Size};
+    use super::settings::{DEFAULT_SETTINGS, Edge, Size};
     use super::*;
 
     const SIDE: u32 = 100;
@@ -359,14 +361,9 @@ mod tests {
         }
     }
 
-    const WRAP_SIDES: Settings = Settings {
-        wrap_sides: true,
-        ..SETTINGS
-    };
-
     /// Nothing gets through a perfect mirror, so a grid has to look the same as one that's wider, with mirrors next to it.
     #[test]
-    fn sides_are_closed() {
+    fn sides_reflect() {
         const HEIGHT: u32 = 40;
         const MIRROR_WIDTH: u32 = 2;
 
@@ -406,18 +403,18 @@ mod tests {
                 assert!(draw_with(settings, &scene, threads, 100) == expected, "{width} wide, {threads} threads");
             }
 
-            let wrapping = Settings {
-                wrap_sides: true,
+            let classic = Settings {
+                edge: Edge::Classic,
                 ..settings
             };
 
-            assert!(draw_with(wrapping, &scene, 1, 100) != expected, "{width} wide doesn't wrap");
+            assert!(draw_with(classic, &scene, 1, 100) != expected, "{width} wide looks the same with the classic edge");
         }
     }
 
     /// Light on the left of a wall can only get to the right around the sides.
     #[test]
-    fn wrapping_goes_around_walls() {
+    fn classic_edge_goes_around_walls() {
         let wall = Object {
             shape: Shape::rectangle(Point { x: 50.0, y: 50.0 }, 10.0, 200.0),
             material: Material {
@@ -429,14 +426,16 @@ mod tests {
         let light = Light::point(Point { x: 5.0, y: 50.0 });
         let scene = Scene::new(size(SIDE, SIDE), &[wall], &[light]).unwrap();
 
-        let is_dark_on_the_right = |settings: Settings| {
+        let is_dark_on_the_right = |edge: Edge| {
+            let settings = Settings { edge, ..SETTINGS };
+
             draw_with(settings, &scene, 3, 100)
                 .chunks(SIDE as usize)
                 .all(|row| row[55..].iter().all(|pixel| *pixel == [0; 3]))
         };
 
-        assert!(is_dark_on_the_right(SETTINGS));
-        assert!(!is_dark_on_the_right(WRAP_SIDES));
+        assert!(is_dark_on_the_right(Edge::Reflect));
+        assert!(!is_dark_on_the_right(Edge::Classic));
     }
 
     #[test]

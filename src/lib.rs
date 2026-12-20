@@ -5,6 +5,6 @@ pub use self::simulation::Simulation;
 pub use self::simulation::light::Light;
 pub use self::simulation::scene::{Scene, SceneError};
 pub use self::simulation::object::{Material, Object, Point, Shape};
-pub use self::simulation::settings::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
+pub use self::simulation::settings::{CLEAR_MASS, DEFAULT_SETTINGS, Edge, Settings, Size};
 
 mod simulation;

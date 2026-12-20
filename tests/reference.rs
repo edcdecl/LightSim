@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
-use light_sim::{DEFAULT_SETTINGS, Material, Scene, Settings, Simulation, Size};
+use light_sim::{DEFAULT_SETTINGS, Edge, Material, Scene, Settings, Simulation, Size};
 
 const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
 
@@ -13,7 +13,7 @@ const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
 const STEPS: u32 = 464;
 
 const SETTINGS: Settings = Settings {
-    wrap_sides: true,
+    edge: Edge::Classic,
     ..DEFAULT_SETTINGS
 };
 
