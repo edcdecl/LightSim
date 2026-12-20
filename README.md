@@ -90,8 +90,13 @@ The formats are `png`, `ppm` and `raw`. `light-sim --help` explains all options 
 
 ## Speed
 
-On a Ryzen 9 5950X, it draws and saves about 360 PNGs per second at the default size of 800x800. Large pictures are much
-slower, at about 25 frames per second for 1920x1080.
+PNGs drawn and encoded per second on a Ryzen 9 5950X:
+
+| Size | Images per second |
+|---|---|
+| 800x800 (default) | 380 |
+| 1920x1080 | 55 |
+| 3840x2160 | 15 |
 
 ## Development
 

@@ -10,6 +10,9 @@ use spin::{Barrier, Mutex, RwLock};
 
 const LIGHT_AMPLITUDE: f32 = 12.0;
 
+/// The most steps that a thread runs in one pass over its rows.
+const MAX_PASS_STEPS: usize = 16;
+
 /// Pixels drawn at a time, enough to fill several SIMD registers.
 const BLOCK_LEN: usize = 32;
 
@@ -84,17 +87,17 @@ fn move_waves(height: &mut [f32], accumulated_light: &mut [f32], velocity: &[f32
     }
 }
 
-/// Pulls each pixel toward the average of its neighbors.
-fn accelerate_waves(velocity: &mut [f32], mass: &[f32], padded_height: &[f32], width: usize) {
+/// Pulls each pixel toward the average of its neighbors. `start` is where these pixels are in `height`.
+fn accelerate_waves(velocity: &mut [f32], mass: &[f32], height: &[f32], start: usize, width: usize) {
     let len = velocity.len();
 
     // equal lengths let the compiler drop the bounds checks and vectorize the loop
     let mass = &mass[..len];
-    let height = &padded_height[width..][..len];
-    let left = &padded_height[width - 1..][..len];
-    let right = &padded_height[width + 1..][..len];
-    let upper = &padded_height[..][..len];
-    let lower = &padded_height[2 * width..][..len];
+    let left = &height[start - 1..][..len];
+    let right = &height[start + 1..][..len];
+    let upper = &height[start - width..][..len];
+    let lower = &height[start + width..][..len];
+    let height = &height[start..][..len];
 
     for i in 0..len {
         let average = (left[i] + right[i] + upper[i] + lower[i]) / 4.0;
@@ -153,42 +156,127 @@ fn draw_pixels<const N: usize>(
     }
 }
 
+/// Chooses how many steps to run in one pass, for bands with this many rows.
+///
+/// More steps use the cache better, which matters for large grids. But bands also overlap more, so for bands with few rows, a
+/// lot of the work would be done twice. These numbers were the fastest on a Ryzen 9 5950X.
+fn pass_steps(band_rows: usize) -> usize {
+    match band_rows / 8 {
+        0..8 => 4,
+        8..16 => 8,
+        _ => MAX_PASS_STEPS,
+    }
+}
+
+/// Several steps that a thread runs without waiting for the others.
+struct Pass<'a> {
+    width: usize,
+
+    /// Rows of padding on each side of a band.
+    padding: usize,
+
+    /// The rows that are part of the grid. All of these row numbers count the padding.
+    grid: Range<usize>,
+
+    /// The row and columns of the light source, if it's close enough to matter.
+    light: Option<(usize, Range<usize>)>,
+
+    /// How high the light source is in each step, as long as it's on.
+    light_heights: &'a [Option<f32>],
+
+    exposure: f32,
+}
+
 /// Represents a color channel (red, green, blue) of one band.
 struct Channel {
-    /// Has an extra row before and after the band so every pixel has four neighbors. These hold copies of the
-    /// neighboring bands' rows, or zeros at the top and bottom of the grid.
-    padded_height: Box<[f32]>,
+    /// Like `velocity` and `mass`, this has extra rows before and after the band. They start as copies of the neighboring
+    /// bands' rows, or zeros outside of the grid, and are simulated along with the band for as long as they're needed.
+    height: Box<[f32]>,
     velocity: Box<[f32]>,
-    accumulated_light: Box<[f32]>,
     mass: Box<[f32]>,
+
+    /// Only for the band itself.
+    accumulated_light: Box<[f32]>,
 }
 impl Channel {
-    fn new(width: usize, glass: &[bool], glass_mass: f32, color_shift: f32) -> Self {
-        let pixel_count = glass.len();
+    /// `glass` includes the padding, but `pixel_count` doesn't.
+    fn new(glass: &[bool], pixel_count: usize, glass_mass: f32, color_shift: f32) -> Self {
         Self {
-            padded_height: vec![0.0; pixel_count + 2 * width].into(),
-            velocity: vec![0.0; pixel_count].into(),
-            accumulated_light: vec![0.0; pixel_count].into(),
+            height: vec![0.0; glass.len()].into(),
+            velocity: vec![0.0; glass.len()].into(),
             mass: glass
                 .iter()
                 .map(|&is_glass| if is_glass { glass_mass } else { CLEAR_MASS } + color_shift)
                 .collect(),
+            accumulated_light: vec![0.0; pixel_count].into(),
         }
     }
 
-    fn move_waves(&mut self, width: usize, exposure: f32) {
-        let len = self.velocity.len();
+    /// Runs all steps of a pass in a single sweep over the rows, so that they're still in the cache for the next step.
+    ///
+    /// Each step follows two rows behind the one before it. A row can be accelerated once the rows around it have been moved,
+    /// and only then can the next step move it.
+    ///
+    /// The copies of other bands' rows get outdated from the outside in, by one row per step, because their neighbors are
+    /// missing. Each step leaves out the rows that the steps after it don't need anymore.
+    fn advance(&mut self, pass: &Pass) {
+        let steps = pass.light_heights.len();
+        let band = pass.padding..pass.padding + self.accumulated_light.len() / pass.width;
 
-        move_waves(
-            &mut self.padded_height[width..width + len],
-            &mut self.accumulated_light,
-            &self.velocity,
-            exposure,
-        );
+        let with_margin =
+            |margin: usize| (band.start - margin).max(pass.grid.start)..(band.end + margin).min(pass.grid.end);
+
+        for front in with_margin(steps).start..band.end + 2 * steps - 1 {
+            for (step, &light_height) in pass.light_heights.iter().enumerate() {
+                let Some(row) = front.checked_sub(2 * step) else {
+                    break;
+                };
+
+                let margin = steps - step;
+
+                if with_margin(margin).contains(&row) {
+                    self.move_row(row, light_height, pass);
+                }
+
+                if row > 0 && with_margin(margin - 1).contains(&(row - 1)) {
+                    self.accelerate_row(row - 1, pass.width);
+                }
+            }
+        }
     }
 
-    fn accelerate_waves(&mut self, width: usize) {
-        accelerate_waves(&mut self.velocity, &self.mass, &self.padded_height, width);
+    fn move_row(&mut self, row: usize, light_height: Option<f32>, pass: &Pass) {
+        let width = pass.width;
+        let start = row * width;
+
+        let height = &mut self.height[start..start + width];
+        let velocity = &self.velocity[start..start + width];
+
+        if let (Some((light_row, columns)), Some(light_height)) = (&pass.light, light_height)
+            && *light_row == row
+        {
+            height[columns.clone()].fill(light_height);
+        }
+
+        let light = row
+            .checked_sub(pass.padding)
+            .and_then(|row| self.accumulated_light.get_mut(row * width..(row + 1) * width));
+
+        if let Some(light) = light {
+            move_waves(height, light, velocity, pass.exposure);
+        } else {
+            // the light in copied rows is collected by the band that they belong to
+            for (height, velocity) in height.iter_mut().zip(velocity) {
+                *height += velocity;
+            }
+        }
+    }
+
+    fn accelerate_row(&mut self, row: usize, width: usize) {
+        let start = row * width;
+        let pixels = start..start + width;
+
+        accelerate_waves(&mut self.velocity[pixels.clone()], &self.mass[pixels], &self.height, start, width);
     }
 }
 
@@ -198,18 +286,42 @@ struct Band {
 
     channels: [Channel; 3],
 
-    /// Where the light source is in `padded_height`, if it's in this band.
-    light: Option<Range<usize>>,
+    /// The row and columns of the light source, if it's in this band or its padding. The row number counts the padding.
+    light: Option<(usize, Range<usize>)>,
 }
 
-/// Copies of a band's first and last rows for its neighbors to read.
+/// Copies of some rows of one color.
+struct Rows {
+    height: Box<[f32]>,
+    velocity: Box<[f32]>,
+}
+impl Rows {
+    fn new(pixel_count: usize) -> Self {
+        Self {
+            height: vec![0.0; pixel_count].into(),
+            velocity: vec![0.0; pixel_count].into(),
+        }
+    }
+
+    fn copy_from(&mut self, channel: &Channel, pixels: Range<usize>) {
+        self.height.copy_from_slice(&channel.height[pixels.clone()]);
+        self.velocity.copy_from_slice(&channel.velocity[pixels]);
+    }
+
+    fn copy_to(&self, channel: &mut Channel, pixels: Range<usize>) {
+        channel.height[pixels.clone()].copy_from_slice(&self.height);
+        channel.velocity[pixels].copy_from_slice(&self.velocity);
+    }
+}
+
+/// Copies of a band's first and last rows for its neighbors to read, as many as they have padding.
 struct Edges {
-    first_rows: [Box<[f32]>; 3],
-    last_rows: [Box<[f32]>; 3],
+    first_rows: [Rows; 3],
+    last_rows: [Rows; 3],
 }
 impl Edges {
-    fn new(width: usize) -> Self {
-        let rows = || [(); 3].map(|()| vec![0.0; width].into());
+    fn new(pixel_count: usize) -> Self {
+        let rows = || [(); 3].map(|()| Rows::new(pixel_count));
 
         Self {
             first_rows: rows(),
@@ -230,7 +342,10 @@ pub struct Simulation {
     /// One per thread.
     bands: Box<[Mutex<Band>]>,
 
-    /// Two sets for each band, used on alternating steps: while one is being written for the next step,
+    /// The most steps that can be run in one pass, and the rows of padding that takes on each side of a band.
+    pass_steps: usize,
+
+    /// Two sets for each band, used on alternating passes: while one is being written for the next pass,
     /// neighbors may still be reading the other.
     edges: Box<[[RwLock<Edges>; 2]]>,
 
@@ -284,31 +399,46 @@ impl Simulation {
             .collect();
 
         // the light source lies along a single row
-        let light_start = (top + scene / 5) * width + left + scene / 5;
+        let light_row = top + scene / 5;
+        let light_start = left + scene / 5;
 
         // a sixth of the scene, rounded to nearest, plus one
         let light_len = (scene + 3) / 6 + 1;
 
-        let band_len = height.div_ceil(threads.get()) * width;
+        let band_rows = height.div_ceil(threads.get());
+        let band_len = band_rows * width;
+
+        // the last band can be shorter, and a band's padding can't reach past its direct neighbors
+        let last_band_rows = height - (height - 1) / band_rows * band_rows;
+        let pass_steps = pass_steps(band_rows).min(last_band_rows);
 
         let bands: Box<[_]> = glass
             .chunks(band_len)
             .enumerate()
-            .map(|(index, glass)| {
-                let band_start = index * band_len;
+            .map(|(index, band_glass)| {
+                let first_row = index * band_rows;
+                let rows = band_glass.len() / width;
 
-                let light = (band_start..band_start + glass.len())
-                    .contains(&light_start)
-                    .then(|| {
-                        let start = width + light_start - band_start;
-                        start..start + light_len
-                    });
+                let padded_glass: Vec<bool> = (0..rows + 2 * pass_steps)
+                    .flat_map(|row| {
+                        let row = (first_row + row).checked_sub(pass_steps).filter(|&row| row < height);
+
+                        // it doesn't matter what's outside of the grid
+                        (0..width).map(move |column| (row, column))
+                    })
+                    .map(|(row, column)| row.is_some_and(|row| glass[row * width + column]))
+                    .collect();
+
+                let light = (light_row + pass_steps)
+                    .checked_sub(first_row)
+                    .filter(|&row| row < rows + 2 * pass_steps)
+                    .map(|row| (row, light_start..light_start + light_len));
 
                 Mutex::new(Band {
-                    glass: glass.into(),
+                    glass: band_glass.into(),
                     channels: settings
                         .color_shifts
-                        .map(|shift| Channel::new(width, glass, settings.glass_mass, shift)),
+                        .map(|shift| Channel::new(&padded_glass, band_glass.len(), settings.glass_mass, shift)),
                     light,
                 })
             })
@@ -316,7 +446,7 @@ impl Simulation {
 
         let edges = bands
             .iter()
-            .map(|_| [(); 2].map(|()| RwLock::new(Edges::new(width))))
+            .map(|_| [(); 2].map(|()| RwLock::new(Edges::new(pass_steps * width))))
             .collect();
 
         let pool = ThreadPoolBuilder::new()
@@ -331,6 +461,7 @@ impl Simulation {
             height,
             band_len,
             bands,
+            pass_steps,
             edges,
             pool,
             steps: 0,
@@ -366,38 +497,36 @@ impl Simulation {
         self.steps += u64::from(steps);
     }
 
-    /// Advances one band, in lockstep with the threads advancing the others.
+    /// Advances one band, and waits for the threads advancing the others before each pass.
     fn advance_band(&self, index: usize, steps: u32, barrier: &Barrier) {
         let width = self.width;
-        let settings = self.settings;
+        let padding = self.pass_steps;
+        let padding_len = padding * width;
 
         let mut band = self.bands[index].lock();
-        let Band { channels, light, .. } = &mut *band;
+        let Band { glass, channels, light } = &mut *band;
 
-        for step in self.steps..self.steps + u64::from(steps) {
-            let edge_set = usize::from(step % 2 == 1);
+        let rows = glass.len() / width;
+        let has_band_below = index + 1 < self.bands.len();
 
-            if let Some(light) = light
-                && step < u64::from(settings.light_steps)
-            {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-                let light_height = (step as f64 * TAU / settings.light_period).sin() as f32 * LIGHT_AMPLITUDE;
+        let grid_start = if index > 0 { 0 } else { padding };
+        let grid_end = padding + rows + if has_band_below { padding } else { 0 };
 
-                for channel in &mut *channels {
-                    channel.padded_height[light.clone()].fill(light_height);
-                }
-            }
+        // where the band ends, and its padding after that starts
+        let band_end = padding_len + glass.len();
+
+        let end = self.steps + u64::from(steps);
+
+        for (pass, first_step) in (self.steps..end).step_by(self.pass_steps).enumerate() {
+            let edge_set = pass % 2;
 
             {
                 let mut edges = self.edges[index][edge_set].write();
+                let Edges { first_rows, last_rows } = &mut *edges;
 
-                for (color, channel) in channels.iter_mut().enumerate() {
-                    channel.move_waves(width, settings.exposure);
-
-                    let height = &channel.padded_height;
-                    let last_row = height.len() - 2 * width;
-                    edges.first_rows[color].copy_from_slice(&height[width..2 * width]);
-                    edges.last_rows[color].copy_from_slice(&height[last_row..last_row + width]);
+                for ((channel, first_rows), last_rows) in channels.iter().zip(first_rows).zip(last_rows) {
+                    first_rows.copy_from(channel, padding_len..2 * padding_len);
+                    last_rows.copy_from(channel, band_end - padding_len..band_end);
                 }
             }
 
@@ -407,24 +536,47 @@ impl Simulation {
             if index > 0 {
                 let above = self.edges[index - 1][edge_set].read();
 
-                for (channel, row) in channels.iter_mut().zip(&above.last_rows) {
-                    channel.padded_height[..width].copy_from_slice(row);
+                for (channel, rows) in channels.iter_mut().zip(&above.last_rows) {
+                    rows.copy_to(channel, 0..padding_len);
                 }
             }
 
-            if let Some(below) = self.edges.get(index + 1) {
-                let below = below[edge_set].read();
+            if has_band_below {
+                let below = self.edges[index + 1][edge_set].read();
 
-                for (channel, row) in channels.iter_mut().zip(&below.first_rows) {
-                    let start = channel.padded_height.len() - width;
-                    channel.padded_height[start..].copy_from_slice(row);
+                for (channel, rows) in channels.iter_mut().zip(&below.first_rows) {
+                    rows.copy_to(channel, band_end..band_end + padding_len);
                 }
             }
+
+            let mut light_heights = [None; MAX_PASS_STEPS];
+            let mut pass_steps = 0;
+
+            for (step, light_height) in (first_step..end).zip(&mut light_heights[..self.pass_steps]) {
+                *light_height = self.light_height(step);
+                pass_steps += 1;
+            }
+
+            let pass = Pass {
+                width,
+                padding,
+                grid: grid_start..grid_end,
+                light: light.clone(),
+                light_heights: &light_heights[..pass_steps],
+                exposure: self.settings.exposure,
+            };
 
             for channel in &mut *channels {
-                channel.accelerate_waves(width);
+                channel.advance(&pass);
             }
         }
+    }
+
+    /// How high the light source is, or `None` once it's off.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn light_height(&self, step: u64) -> Option<f32> {
+        (step < u64::from(self.settings.light_steps))
+            .then(|| (step as f64 * TAU / self.settings.light_period).sin() as f32 * LIGHT_AMPLITUDE)
     }
 
     /// Draws the light accumulated so far as red, green and blue bytes for each pixel, row by row from
@@ -518,7 +670,7 @@ mod tests {
 
     #[test]
     fn threads_do_not_change_the_result() {
-        for (width, height) in [(60, 25), (25, 60), (50, 1), (1, 50), (1, 1)] {
+        for (width, height) in [(60, 25), (25, 60), (50, 1), (1, 50), (1, 1), (20, 133), (10, 300)] {
             let expected = draw(width, height, 1, 100);
 
             for threads in [2, 3, 8] {
@@ -527,6 +679,32 @@ mod tests {
                     "{width}x{height} differs with {threads} threads"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn batches_do_not_change_the_result() {
+        let size = Size {
+            width: 30.try_into().unwrap(),
+            height: 50.try_into().unwrap(),
+        };
+
+        let draw = |batches: &[u32]| {
+            let mut simulation = Simulation::with_threads(size, 3.try_into().unwrap(), SETTINGS);
+
+            for &steps in batches {
+                simulation.advance(steps);
+            }
+
+            let mut pixels = vec![0; 30 * 50 * 3];
+            simulation.render(&mut pixels);
+            pixels
+        };
+
+        let expected = draw(&[1; 100]);
+
+        for batches in [&[100][..], &[7, 93], &[8, 0, 16, 1, 75], &[3, 9, 17, 33, 38]] {
+            assert!(draw(batches) == expected, "{batches:?}");
         }
     }
 }
