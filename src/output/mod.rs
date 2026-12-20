@@ -82,7 +82,7 @@ impl Writers {
                         })
                         .collect(),
 
-                    Output::Progress { .. } => return Err(Error::NotImplemented("progress")),
+                    Output::Status { .. } => return Err(Error::NotImplemented("status")),
 
                     Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
                 };

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 
-const FORMATS: &str = "png, ppm, raw, progress, saved";
+const FORMATS: &str = "png, ppm, raw, status, saved";
 
 pub const HELP: &str = "\
 Where to write frames, or text about them, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
@@ -18,7 +18,7 @@ Formats:
   png       compression=none|fastest|fast|balanced|high (default: fast)
   ppm       uncompressed, with a small header on each frame
   raw       uncompressed 8-bit RGB with no headers
-  progress  lines like \"frame=420 fps=390 time=1077\" instead of images, with time in milliseconds
+  status    lines like \"frame=420 fps=390 time=1077\" instead of images, with time in milliseconds
             interval=SECONDS between lines, or 0 for every frame (default: 0.5)
   saved     the path of each image file, one per line, as soon as it's completely written. Needs another output that
             writes one file per frame
@@ -45,7 +45,7 @@ Examples:
   -o out/{frame:05}_{time:08}.png        out/00042_00000107.png
   -o png,compression=high:out/{}.png     out/42.png, compressed as much as possible
   -o ppm:-                               every frame to stdout, for piping into other programs
-  -o progress:/dev/stderr                progress in the terminal
+  -o status:/dev/stderr                  status in the terminal
   -o out/{:05}.png -o saved:-            images, and their paths to stdout for tools like xargs";
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -86,7 +86,7 @@ pub enum Output {
     Images { format: ImageFormat, target: ImageTarget },
 
     /// A line of text about a frame, at most once per interval.
-    Progress { interval: Duration, stream: Stream },
+    Status { interval: Duration, stream: Stream },
 
     /// The paths of finished files from every [`ImageTarget::Files`] output.
     Saved { stream: Stream },
@@ -99,7 +99,7 @@ impl Output {
                 target: ImageTarget::Stream(stream),
                 ..
             }
-            | Self::Progress { stream, .. }
+            | Self::Status { stream, .. }
             | Self::Saved { stream } => Some(stream),
             Self::Images {
                 target: ImageTarget::Files(_),
@@ -138,7 +138,7 @@ impl FromStr for Output {
 
         Ok(match format {
             Format::Image(format) => Self::Images { format, target },
-            Format::Progress { interval } => Self::Progress {
+            Format::Status { interval } => Self::Status {
                 interval,
                 stream: stream(target)?,
             },
@@ -190,14 +190,14 @@ impl ImageFormat {
 #[derive(Debug)]
 enum Format {
     Image(ImageFormat),
-    Progress { interval: Duration },
+    Status { interval: Duration },
     Saved,
 }
 impl Format {
     /// The format with default options.
     fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
-            "progress" => Some(Self::Progress {
+            "status" => Some(Self::Status {
                 interval: Duration::from_millis(500),
             }),
             "saved" => Some(Self::Saved),
@@ -208,7 +208,7 @@ impl Format {
     fn name(&self) -> &'static str {
         match self {
             Self::Image(format) => format.name(),
-            Self::Progress { .. } => "progress",
+            Self::Status { .. } => "status",
             Self::Saved => "saved",
         }
     }
@@ -241,7 +241,7 @@ impl Format {
                 *compression = Compression::from_str(value, true).map_err(|_| invalid())?;
             }
 
-            (Self::Progress { interval }, "interval") => {
+            (Self::Status { interval }, "interval") => {
                 *interval = value
                     .parse()
                     .ok()
@@ -511,23 +511,23 @@ mod tests {
     }
 
     #[test]
-    fn progress() {
+    fn status() {
         for (text, milliseconds) in [
-            ("progress:log", 500),
-            ("progress,interval=0:log", 0),
-            ("progress,interval=1.5:log", 1500),
+            ("status:log", 500),
+            ("status,interval=0:log", 0),
+            ("status,interval=1.5:log", 1500),
         ] {
             let interval = Duration::from_millis(milliseconds);
             let stream = path("log");
-            assert_eq!(parse(text), Ok(Output::Progress { interval, stream }));
+            assert_eq!(parse(text), Ok(Output::Status { interval, stream }));
         }
 
         for value in ["-1", "nan", "inf", "fast", ""] {
-            let text = format!("progress,interval={value}:log");
+            let text = format!("status,interval={value}:log");
             assert!(matches!(parse(&text), Err(OutputError::InvalidValue { .. })), "{text}");
         }
 
-        assert_eq!(parse("progress:{}.txt"), Err(OutputError::NotImages("progress")));
+        assert_eq!(parse("status:{}.txt"), Err(OutputError::NotImages("status")));
     }
 
     #[test]
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn text_formats_need_a_name() {
-        for text in ["log.progress", "log.saved"] {
+        for text in ["log.status", "log.saved"] {
             assert_eq!(parse(text), Err(OutputError::NoFormat(text.to_owned())));
         }
     }
