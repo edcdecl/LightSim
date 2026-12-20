@@ -32,113 +32,6 @@ pub enum Error {
     Write { stream: Stream, source: io::Error },
 }
 
-struct Writer {
-    /// Has room for every frame that can exist at once, so it can never be full. [`Writers::send`] checks that.
-    frames: Sender<FrameRef>,
-
-    /// These all take frames from the same queue.
-    threads: Vec<JoinHandle<Result<(), Error>>>,
-}
-
-/// Threads for each output that writes one file per frame. With the default settings, this is enough for PNGs to be
-/// saved almost as fast as they're drawn, and more didn't help.
-const FILE_THREADS: usize = 3;
-
-/// Writes frames to every output, each on its own thread.
-pub struct Writers(Vec<Writer>);
-impl Writers {
-    /// Opens every output and starts its thread. Every frame that's sent has to come from this pool.
-    pub fn new(outputs: &[Output], pool_ref: &PoolRef) -> Result<Self, Error> {
-        outputs
-            .iter()
-            .map(|output| {
-                let (frames, receiver) = channel::bounded(pool_ref.capacity());
-
-                let threads = match output {
-                    Output::Images {
-                        format,
-                        target: ImageTarget::Stream(stream),
-                    } => {
-                        let format = format.clone();
-                        let stream = OpenStream::open(stream.clone())?;
-
-                        if stream.is_terminal() {
-                            return Err(Error::Terminal);
-                        }
-
-                        vec![spawn(pool_ref, move || write_to_stream(format, stream, receiver))]
-                    }
-
-                    Output::Images {
-                        format,
-                        target: ImageTarget::Files(template),
-                    } => {
-                        (0..FILE_THREADS)
-                            .map(|_| {
-                                let format = format.clone();
-                                let template = template.clone();
-                                let receiver = receiver.clone();
-
-                                spawn(pool_ref, move || write_to_files(format, &template, receiver))
-                            })
-                            .collect()
-                    }
-
-                    Output::Status { interval, stream } => {
-                        let interval = *interval;
-                        let stream = OpenStream::open(stream.clone())?;
-
-                        vec![spawn(pool_ref, move || status::write(interval, stream, receiver))]
-                    }
-
-                    Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
-                };
-
-                Ok(Writer { frames, threads })
-            })
-            .collect::<Result<_, _>>()
-            .map(Self)
-    }
-
-    /// Queues a frame for every output, without waiting.
-    ///
-    /// Outputs that have already ended don't get it. The pool is stopped by then, so it's the last one anyway.
-    pub fn send(&self, frame_ref: &FrameRef) {
-        for writer in &self.0 {
-            match writer.frames.try_send(frame_ref.clone()) {
-                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-
-                // the queue has room for every frame that the pool can have
-                Err(TrySendError::Full(_)) => unreachable!(),
-            }
-        }
-    }
-
-    /// Waits for every output to write the frames it has left, and returns everything that went wrong.
-    pub fn finish(self) -> Vec<Error> {
-        // close every queue first, so that they all finish at the same time
-        let writers: Vec<_> = self.0.into_iter().map(|writer| writer.threads).collect();
-
-        writers
-            .into_iter()
-            .filter_map(|threads| {
-                let errors: Vec<_> = threads
-                    .into_iter()
-                    .filter_map(|thread| {
-                        thread
-                            .join()
-                            .unwrap_or_else(|payload| panic::resume_unwind(payload))
-                            .err()
-                    })
-                    .collect();
-
-                // threads of the same output usually fail for the same reason, so one error is enough
-                errors.into_iter().next()
-            })
-            .collect()
-    }
-}
-
 /// Writes every image to the same place.
 fn write_to_stream(
     mut format: ImageFormat,
@@ -193,6 +86,113 @@ fn spawn(
             result => result,
         }
     })
+}
+
+struct Writer {
+    /// Has room for every frame that can exist at once, so it can never be full. [`Writers::send`] checks that.
+    frames: Sender<FrameRef>,
+
+    /// These all take frames from the same queue.
+    threads: Vec<JoinHandle<Result<(), Error>>>,
+}
+
+/// Threads for each output that writes one file per frame. With the default settings, this is enough for PNGs to be
+/// saved almost as fast as they're drawn, and more didn't help.
+const FILE_THREADS: usize = 3;
+
+/// Writes frames to every output, each on its own thread.
+pub struct Writers(Vec<Writer>);
+impl Writers {
+    /// Opens every output and starts its thread. Every frame that's sent has to come from this pool.
+    pub fn new(outputs: &[Output], pool_ref: &PoolRef) -> Result<Self, Error> {
+        let mut writers = Vec::with_capacity(outputs.len());
+
+        for output in outputs {
+            let (frames, receiver) = channel::bounded(pool_ref.capacity());
+
+            let threads = match output {
+                Output::Images {
+                    format,
+                    target: ImageTarget::Stream(stream),
+                } => {
+                    let format = format.clone();
+                    let stream = OpenStream::open(stream.clone())?;
+
+                    if stream.is_terminal() {
+                        return Err(Error::Terminal);
+                    }
+
+                    vec![spawn(pool_ref, move || write_to_stream(format, stream, receiver))]
+                }
+
+                Output::Images {
+                    format,
+                    target: ImageTarget::Files(template),
+                } => {
+                    (0..FILE_THREADS)
+                        .map(|_| {
+                            let format = format.clone();
+                            let template = template.clone();
+                            let receiver = receiver.clone();
+
+                            spawn(pool_ref, move || write_to_files(format, &template, receiver))
+                        })
+                        .collect()
+                }
+
+                Output::Status { interval, stream } => {
+                    let interval = *interval;
+                    let stream = OpenStream::open(stream.clone())?;
+
+                    vec![spawn(pool_ref, move || status::write(interval, stream, receiver))]
+                }
+
+                Output::Saved { .. } => return Err(Error::NotImplemented("saved")),
+            };
+
+            writers.push(Writer { frames, threads });
+        }
+
+        Ok(Self(writers))
+    }
+
+    /// Queues a frame for every output, without waiting.
+    ///
+    /// Outputs that have already ended don't get it. The pool is stopped by then, so it's the last one anyway.
+    pub fn send(&self, frame_ref: &FrameRef) {
+        for writer in &self.0 {
+            match writer.frames.try_send(frame_ref.clone()) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+
+                // the queue has room for every frame that the pool can have
+                Err(TrySendError::Full(_)) => unreachable!(),
+            }
+        }
+    }
+
+    /// Waits for every output to write the frames it has left, and returns everything that went wrong.
+    pub fn finish(self) -> Vec<Error> {
+        // close every queue first, so that they all finish at the same time
+        let writers: Vec<_> = self.0.into_iter().map(|writer| writer.threads).collect();
+
+        writers
+            .into_iter()
+            .filter_map(|threads| {
+                let errors: Vec<_> = threads
+                    .into_iter()
+                    .filter_map(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|payload| panic::resume_unwind(payload))
+                            .err()
+                    })
+                    .collect();
+
+                // threads of the same output usually fail for the same reason, so one error is enough
+                errors.into_iter().next()
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
