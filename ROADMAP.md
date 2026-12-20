@@ -1,60 +1,5 @@
 # Roadmap
 
-## Done
-
-- [x] Port the simulation to Rust, matching the C++ version's frames to within 1/255 per color
-- [x] Multithreading, with each thread owning a band of rows
-- [x] Configurable settings: light, exposure, glass and color shifts
-- [x] Non-square sizes
-- [x] Command line parsing, including `-o [FORMAT[,KEY=VALUE]...:]TARGET`
-- [x] Reference test against the C++ version: `cargo test --test reference`
-
-## 1. Outputs
-
-Done: `png`, `ppm` and `raw`, to a stream, to one file per frame or in a `tar`, and `--status`.
-
-- [x] Reusable memory for frames and encoded images, from a generic pool that takes it back when it's dropped
-- [x] `render()` writes RGB bytes instead of `u32` pixels, and the reference test compares them directly
-- [x] Vectorize `render()`
-- [x] `FramePool::stop()` makes `take()` return `Err(Stopped)`, even while it's waiting for a buffer
-- [x] One queue and at least one thread per output. The simulation only waits when no buffer is free
-- [x] Writers for `ppm` and `raw` streams
-- [x] Main loop: draw frames until `--frames` is reached, or until stopped if it isn't given
-- [x] A closed pipe ends the program with a message and exit code 141, and any other failure is an error
-- [x] `png`, and one file per frame
-- [x] Any output thread that ends stops the pool, so one failing thread is enough to end the program
-- [x] Split formats, which turn a frame into bytes, from targets, which decide where the bytes go
-- [x] `--status[=SECONDS]`: lines like `frame=420 fps=390 time=1077` on stderr, and always one for the last frame
-- [x] Separate encoding from writing: frames go to an encoder, and outputs only write the finished images
-  - [x] Outputs with the same format and options share the encoded images, so nothing is encoded twice
-  - [x] One group of encoder threads for all formats. `ppm` and `raw` skip it, and don't copy the pixels
-  - [x] Every output gets its images in frame order, on a single thread
-  - [x] If an image can't be encoded, nothing waits for it
-- [x] Ctrl-C finishes the frames that are already drawn and exits with 130. A second one quits immediately, because an
-      output can be stuck writing to a pipe that nobody reads
-- [x] Remove every `expect(dead_code)`
-- [x] `tar[,name=NAME]:FORMAT[,KEY=VALUE]...:TARGET` output, for one file or pipe with separate images in it.
-      `-o frames.tar` is short for `-o tar:png:frames.tar`
-- [x] Compare written frames with the C++ version's
-- [x] Measure how many encoder threads and frame buffers to use: more than 4 and 6 didn't help
-
-## 2. Documentation and benchmarks
-
-- [x] README: installing, outputs, settings, and using it with `ffplay`, `ffmpeg` and `tar`
-- [x] `criterion` benchmark for `advance()` and `render()`: `RUSTFLAGS="-C target-cpu=native" cargo bench`
-- [x] Compile releases in one piece, because unrelated changes could stop `render()` from being vectorized
-
-## 3. Objects and lights
-
-- [x] `--object SHAPE[,KEY=VALUE]...` instead of the fixed disc, as often as needed: `circle`, `ellipse`, `rectangle` and
-      `polygon`, or `none`
-- [x] Materials: `mass` says how much light is slowed down, and `absorb` how much of it is swallowed, also for each color
-- [x] Names for common ones: `glass`, `mirror` and `black`
-- [x] Objects can overlap if they're made of the same material, and otherwise it's an error
-- [x] No slowdown if nothing absorbs light
-- [x] README: a prism, and realistic glass, which needs a longer `--light-period`
-- [x] `--light X/Y` for a point and `--light X/Y/X/Y` for a line, as often as needed
-
 ## 4. `--edge`
 
 Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
@@ -108,7 +53,6 @@ Two flags that do what they sound like, at the start and the end of the program.
 
 ## Maybe later
 
-- [ ] Encode a single PNG on several threads. The `png` crate can't do that
 - [ ] More image formats: JPEG, WebP, TIFF, BMP and QOI
 - [ ] Read format options like `compression=` with `serde` once there are more than a few
 - [ ] More wavelengths than red, green and blue, for a smooth rainbow. They'd be mixed down to sRGB when drawing, and the time
