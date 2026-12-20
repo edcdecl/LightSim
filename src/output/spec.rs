@@ -1,4 +1,4 @@
-//! Parsing of `-o`, as `[FORMAT[,KEY=VALUE]...:]TARGET`.
+//! Parsing of `-o`, as `[tar[,name=NAME]:][FORMAT[,KEY=VALUE]...:]TARGET`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use strum::VariantNames;
 
+use super::archive;
 use super::format::{ImageFormat, ImageFormatName, OptionError, PpmFormat};
 
 /// Every name that can come before the target. None can be a single letter, because `split_format` takes those as Windows
 /// drives.
-const FORMAT_NAMES: &str = const_str::join!(ImageFormatName::VARIANTS, ", ");
+const FORMAT_NAMES: &str = const_str::concat!(const_str::join!(ImageFormatName::VARIANTS, ", "), ", tar");
 
 pub const HELP: &str = "\
 Where to write frames, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
@@ -20,8 +21,10 @@ Formats:
   png       compression=none|fastest|fast|balanced|high (default: fast)
   ppm       uncompressed, with a small header on each frame
   raw       uncompressed 8-bit RGB with no headers
+  tar       separate images in one file or pipe. Goes in front of another format, as in tar:png:frames.tar
+            name=NAME of the images (default: {:05}.png for PNGs, and so on)
 
-Without a format, the target's extension decides, or ppm for stdout.
+Without a format, the target's extension decides, or ppm for stdout. A tar has PNGs in it then.
 
 Targets:
   -                stdout
@@ -42,7 +45,8 @@ Examples:
   -o out/{:05}.png                       out/00042.png
   -o out/{frame:05}_{time:08}.png        out/00042_00000107.png
   -o png,compression=high:out/{}.png     out/42.png, compressed as much as possible
-  -o ppm:-                               every frame to stdout, for piping into other programs";
+  -o ppm:-                               every frame to stdout, for piping into other programs
+  -o tar:png:- | tar x -C out            the same files as with out/{:05}.png";
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum OutputError {
@@ -69,6 +73,18 @@ pub enum OutputError {
 
     #[error("'{0}' needs the frame number as well, because frames can have the same time")]
     TimeWithoutFrame(String),
+
+    #[error("say what kind of images go in the tar, like tar:png:{0}")]
+    NoTarFormat(String),
+
+    #[error("'{0}' needs the frame number, like {{:05}}, because images in a tar can't have the same name")]
+    TarNameWithoutFrame(String),
+
+    #[error("'{name}' can't be used as a name in a tar: {reason}")]
+    InvalidTarName { name: String, reason: String },
+
+    #[error("a tar can't be split into one file per frame")]
+    TarFiles,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,13 +97,22 @@ impl FromStr for Output {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let (format, target) = match split_format(text) {
+            Some((tar, rest)) if is_tar(tar) => return parse_tar(tar, rest),
             Some((format, target)) => (parse_format(format)?, target),
             None if text == "-" => (ImageFormat::Ppm(PpmFormat), text),
             None => {
-                let name: ImageFormatName = Path::new(text)
+                let extension = Path::new(text)
                     .extension()
-                    .and_then(|extension| extension.to_str()?.parse().ok())
-                    .ok_or_else(|| OutputError::NoFormat(text.to_owned()))?;
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or_default();
+
+                if is_tar(extension) {
+                    return tar_output(ImageFormatName::Png.into(), None, text);
+                }
+
+                let name: ImageFormatName = extension
+                    .parse()
+                    .map_err(|_| OutputError::NoFormat(text.to_owned()))?;
 
                 (name.into(), text)
             }
@@ -101,12 +126,90 @@ impl FromStr for Output {
 }
 
 /// Splits off the format if there is one. Text before the first colon that can't be a format name is part of the
-/// path, and so is a single letter, because that's a Windows drive.
+/// path, and so is a single letter, because that's a Windows drive. Colons inside braces don't count, so that options can
+/// have placeholders like `{:05}`.
 fn split_format(text: &str) -> Option<(&str, &str)> {
-    let (format, target) = text.split_once(':')?;
+    let mut depth = 0_usize;
+
+    let colon = text.find(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+
+        c == ':' && depth == 0
+    })?;
+
+    let (format, target) = (&text[..colon], &text[colon + 1..]);
     let name = format.split(',').next()?;
 
     (name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some((format, target))
+}
+
+fn split_option(option: &str) -> Result<(&str, &str), OutputError> {
+    option
+        .split_once('=')
+        .ok_or_else(|| OutputError::MalformedOption(option.to_owned()))
+}
+
+/// Whether this is `tar`, with or without options.
+fn is_tar(text: &str) -> bool {
+    text.split(',').next().is_some_and(|name| name.eq_ignore_ascii_case("tar"))
+}
+
+/// Parses `tar[,name=NAME]`, and the `FORMAT[,KEY=VALUE]...:TARGET` after it. The format is required, so everything after it
+/// is always the target.
+fn parse_tar(tar: &str, rest: &str) -> Result<Output, OutputError> {
+    let mut name = None;
+
+    for option in tar.split(',').skip(1) {
+        match split_option(option)? {
+            ("name", value) => {
+                let template: PathTemplate = value.parse()?;
+
+                if !template.has_frame() {
+                    return Err(OutputError::TarNameWithoutFrame(value.to_owned()));
+                }
+
+                name = Some(template);
+            }
+
+            (key, _) => return Err(OptionError::unknown("tar", key).into()),
+        }
+    }
+
+    match split_format(rest) {
+        Some((format, target)) if !is_tar(format) => tar_output(parse_format(format)?, name, target),
+        _ => Err(OutputError::NoTarFormat(rest.to_owned())),
+    }
+}
+
+/// Names are used exactly as they're given, like paths.
+fn tar_output(format: ImageFormat, name: Option<PathTemplate>, target: &str) -> Result<Output, OutputError> {
+    let Target::Stream(stream) = target.parse()? else {
+        return Err(OutputError::TarFiles);
+    };
+
+    let name = name.unwrap_or_else(|| PathTemplate::tar_default(&format));
+
+    // find out now if the names are too long or go outside of the folder, even for the longest numbers
+    let longest = name.path(u64::MAX, Duration::MAX);
+
+    if let Err(error) = archive::header(&longest, 0) {
+        let reason = error.to_string();
+
+        return Err(OutputError::InvalidTarName {
+            name: name.path(0, Duration::ZERO).display().to_string(),
+            // the rest is about the header that we tried to make
+            reason: reason.split(" when setting path").next().unwrap_or_default().to_owned(),
+        });
+    }
+
+    Ok(Output {
+        format,
+        target: Target::Tar { name, stream },
+    })
 }
 
 /// Parses `NAME[,KEY=VALUE]...`.
@@ -120,10 +223,7 @@ fn parse_format(text: &str) -> Result<ImageFormat, OutputError> {
         .into();
 
     for option in parts {
-        let (key, value) = option
-            .split_once('=')
-            .ok_or_else(|| OutputError::MalformedOption(option.to_owned()))?;
-
+        let (key, value) = split_option(option)?;
         format.set_option(key, value)?;
     }
 
@@ -153,6 +253,18 @@ pub enum Target {
 
     /// A separate file for each frame.
     Files(PathTemplate),
+
+    /// Separate images in one place.
+    Tar { name: PathTemplate, stream: Stream },
+}
+impl Target {
+    /// Where everything is written, unless each frame has its own file.
+    pub fn stream(&self) -> Option<&Stream> {
+        match self {
+            Self::Stream(stream) | Self::Tar { stream, .. } => Some(stream),
+            Self::Files(_) => None,
+        }
+    }
 }
 impl FromStr for Target {
     type Err = OutputError;
@@ -166,9 +278,7 @@ impl FromStr for Target {
 
                 Ok(match template.0.as_slice() {
                     [PathPart::Text(path)] => Self::Stream(Stream::Path(path.into())),
-                    parts if !parts.iter().any(|part| matches!(part, PathPart::Frame { .. })) => {
-                        return Err(OutputError::TimeWithoutFrame(text.to_owned()));
-                    }
+                    _ if !template.has_frame() => return Err(OutputError::TimeWithoutFrame(text.to_owned())),
                     _ => Self::Files(template),
                 })
             }
@@ -192,6 +302,18 @@ pub enum PathPart {
 }
 
 impl PathTemplate {
+    /// Names for images of this format in a tar, if there's no `name` option.
+    fn tar_default(format: &ImageFormat) -> Self {
+        Self(vec![
+            PathPart::Frame { digits: 5 },
+            PathPart::Text(format!(".{}", format.extension())),
+        ])
+    }
+
+    fn has_frame(&self) -> bool {
+        self.0.iter().any(|part| matches!(part, PathPart::Frame { .. }))
+    }
+
     pub fn path(&self, frame: u64, time: Duration) -> PathBuf {
         let pad = |number: u128, digits: u8| format!("{number:0digits$}", digits = usize::from(digits));
 
@@ -323,11 +445,11 @@ mod tests {
 
     #[test]
     fn format_names_are_consistent() {
-        assert_eq!(FORMAT_NAMES, "png, ppm, raw");
+        assert_eq!(FORMAT_NAMES, "png, ppm, raw, tar");
 
         for name in FORMAT_NAMES.split(", ") {
             assert!(name.len() > 1, "{name} would be taken as a Windows drive");
-            assert_eq!(<&str>::from(name.parse::<ImageFormatName>().unwrap()), name);
+            assert!(is_tar(name) || name.parse::<ImageFormatName>().is_ok_and(|format| <&str>::from(format) == name));
             assert!(HELP.contains(&format!("\n  {name} ")), "{name} isn't in the help");
         }
     }
@@ -377,6 +499,72 @@ mod tests {
         assert!(matches!(parse("png,compression:a"), Err(OutputError::MalformedOption(_))));
         assert!(matches!(parse("png,size=2:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
         assert!(matches!(parse("ppm,compression=high:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
+    }
+
+    /// The format, the name of frame 7, drawn after 1.234 seconds, and where the tar goes.
+    fn tar(text: &str) -> (ImageFormat, String, Stream) {
+        let Output {
+            format,
+            target: Target::Tar { name, stream },
+        } = parse(text).unwrap()
+        else {
+            panic!("{text} isn't a tar");
+        };
+
+        (format, name.path(7, Duration::from_millis(1234)).to_str().unwrap().to_owned(), stream)
+    }
+
+    #[test]
+    fn tars() {
+        for (text, format, name, stream) in [
+            ("frames.tar", fast_png(), "00007.png", path("frames.tar")),
+            (r"C:\out\frames.TAR", fast_png(), "00007.png", path(r"C:\out\frames.TAR")),
+            ("tar:png:-", fast_png(), "00007.png", Stream::Stdout),
+            ("TAR:ppm:frames", PPM, "00007.ppm", path("frames")),
+            ("tar:png,compression=high:a", png(Compression::High), "00007.png", path("a")),
+            // names are used exactly as they're given
+            ("tar,name={:03}:raw:a", RAW, "007", path("a")),
+            ("tar,name=a/{frame:03}_{time}.png:png:a", fast_png(), "a/007_1234.png", path("a")),
+            ("tar,name={}.ppm:png:a", fast_png(), "7.ppm", path("a")),
+            // everything after the format is the target
+            (r"tar:png:C:\out\a", fast_png(), "00007.png", path(r"C:\out\a")),
+            ("tar:png:frames:old.tar", fast_png(), "00007.png", path("frames:old.tar")),
+            // the format that's given decides, not the extension
+            ("tar:ppm:a.png", PPM, "00007.ppm", path("a.png")),
+        ] {
+            assert_eq!(tar(text), (format, name.to_owned(), stream), "{text}");
+        }
+
+        // this is one PNG after another, even though it's called a tar
+        assert_eq!(parse("png:frames.tar"), Ok(stream(fast_png(), "frames.tar")));
+    }
+
+    #[test]
+    fn invalid_tars() {
+        for text in ["tar:frames.tar", "tar:-", r"tar:C:\out\a.tar", "tar:", "tar:tar:png:a"] {
+            assert!(matches!(parse(text), Err(OutputError::NoTarFormat(_))), "{text}");
+        }
+
+        for text in ["tar:png:out/{}.tar", "out/{}.tar"] {
+            assert_eq!(parse(text), Err(OutputError::TarFiles), "{text}");
+        }
+
+        for text in ["tar,name=a:png:a", "tar,name={time}:png:a", "tar,name=:png:a"] {
+            assert!(matches!(parse(text), Err(OutputError::TarNameWithoutFrame(_))), "{text}");
+        }
+
+        for name in ["../{}".to_owned(), "/{}".to_owned(), "{:0101}".to_owned(), format!("{}{{}}", "a".repeat(90))] {
+            let text = format!("tar,name={name}:png:a");
+            assert!(matches!(parse(&text), Err(OutputError::InvalidTarName { .. })), "{text}");
+        }
+
+        // this is the longest that a name can be
+        assert!(parse("tar,name={:0100}:png:a").is_ok());
+
+        assert!(matches!(parse("tar,size=1:png:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
+        assert!(matches!(parse("tar,name:png:a"), Err(OutputError::MalformedOption(_))));
+        assert_eq!(parse("tar:pgn:a"), Err(OutputError::UnknownFormat("pgn".to_owned())));
+        assert_eq!(parse("tar:png:"), Err(OutputError::EmptyTarget));
     }
 
     #[test]

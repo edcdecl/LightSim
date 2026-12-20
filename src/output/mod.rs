@@ -14,6 +14,7 @@ use self::image::{ImageBuffers, ImageRef};
 use self::spec::{Output, PathTemplate, Stream, Target};
 use self::target::OpenStream;
 
+mod archive;
 mod encoder;
 pub mod format;
 pub mod frame;
@@ -40,6 +41,16 @@ pub enum Error {
     /// The program reading our output exited, either on purpose, like when ffplay is closed, or because it failed.
     #[error("stopped early: {stream} was closed after {written} bytes")]
     Closed { stream: Stream, written: u64 },
+}
+
+fn open_for_images(stream: &Stream) -> Result<OpenStream, Error> {
+    let stream = OpenStream::open(stream.clone())?;
+
+    if stream.is_terminal() {
+        Err(Error::Terminal)
+    } else {
+        Ok(stream)
+    }
 }
 
 /// Writes every image to the same place.
@@ -127,13 +138,16 @@ impl Writers {
 
             threads.push(match target {
                 Target::Stream(stream) => {
-                    let stream = OpenStream::open(stream.clone())?;
-
-                    if stream.is_terminal() {
-                        return Err(Error::Terminal);
-                    }
+                    let stream = open_for_images(stream)?;
 
                     spawn(name, frame_pool, move || write_to_stream(stream, receiver))
+                }
+
+                Target::Tar { name: image_name, stream } => {
+                    let image_name = image_name.clone();
+                    let stream = open_for_images(stream)?;
+
+                    spawn(name, frame_pool, move || archive::write(&image_name, stream, receiver))
                 }
 
                 Target::Files(template) => {
@@ -230,6 +244,7 @@ impl Writers {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Read;
     use std::num::NonZeroU32;
     use std::time::Duration;
 
@@ -344,6 +359,40 @@ mod tests {
             .collect();
 
         assert!(fs::read(format!("{path}/stream")).unwrap() == files);
+    }
+
+    #[test]
+    fn tar_has_the_same_images_as_separate_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_str().unwrap();
+
+        for format in ["png", "ppm", "raw"] {
+            let (drawn, errors) = draw(
+                &[&format!("tar:{format}:{path}/tar"), &format!("{format}:{path}/{{:05}}.{format}")],
+                50,
+            );
+            assert_eq!((drawn, errors.len()), (50, 0));
+
+            let mut archive = tar::Archive::new(fs::File::open(format!("{path}/tar")).unwrap());
+
+            let names: Vec<_> = archive
+                .entries()
+                .unwrap()
+                .map(|entry| {
+                    let mut entry = entry.unwrap();
+                    let name = entry.path().unwrap().to_str().unwrap().to_owned();
+
+                    let mut image = Vec::new();
+                    entry.read_to_end(&mut image).unwrap();
+                    assert!(image == fs::read(format!("{path}/{name}")).unwrap(), "{name} is different");
+
+                    name
+                })
+                .collect();
+
+            let expected: Vec<_> = (0..50).map(|index| format!("{index:05}.{format}")).collect();
+            assert_eq!(names, expected);
+        }
     }
 
     #[test]

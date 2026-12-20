@@ -8,7 +8,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use light_sim::{CLEAR_MASS, DEFAULT_SETTINGS, Settings, Size};
 
-use crate::output::spec::{self, Output, Stream, Target};
+use crate::output::spec::{self, Output, Stream};
 
 /// Waves with shorter periods than this are too fast for the grid to carry.
 const MIN_LIGHT_PERIOD: f64 = 4.0;
@@ -108,7 +108,7 @@ impl Args {
             }
         }
 
-        if self.outputs.iter().filter(|output| output.target == Target::Stream(Stream::Stdout)).count() > 1 {
+        if self.outputs.iter().filter(|output| output.target.stream() == Some(&Stream::Stdout)).count() > 1 {
             return Err(ArgsError::MultipleStdout);
         }
 
@@ -280,6 +280,7 @@ mod tests {
             vec!["--color-shifts", "-1,0,0"],
             vec!["--glass-mass", "1.95"],
             vec!["-o", "ppm:-"],
+            vec!["-o", "tar:png:-"],
         ] {
             let args = Args::try_parse_from(["light-sim", "-o", "-"].into_iter().chain(arguments.clone())).unwrap();
             assert!(args.validate().is_err(), "{arguments:?}");

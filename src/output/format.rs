@@ -27,6 +27,11 @@ impl ImageFormat {
         }
     }
 
+    /// What file names end with, without the dot.
+    pub fn extension(&self) -> &'static str {
+        ImageFormatName::from(self).into()
+    }
+
     /// Whether encoding takes long enough to do it on other threads.
     pub fn is_encoding_slow(&self) -> bool {
         match self {

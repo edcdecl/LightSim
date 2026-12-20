@@ -43,6 +43,14 @@ impl EncodedImage {
         &self.frame_ref
     }
 
+    /// Number of bytes that [`EncodedImage::write`] writes.
+    pub fn len(&self) -> usize {
+        match &self.contents {
+            Contents::Encoded(bytes) => bytes.len(),
+            Contents::Pixels { header } => header.len() + self.frame_ref.pixels.len(),
+        }
+    }
+
     pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
         match &self.contents {
             Contents::Encoded(bytes) => to.write_all(bytes),
