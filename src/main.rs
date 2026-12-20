@@ -18,11 +18,10 @@ const FRAME_BUFFERS: usize = 4;
 
 /// Draws and writes every frame. Fails if an output can't be opened, and otherwise returns what went wrong later.
 fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
-    let pixel_count = args.size.width.get() as usize * args.size.height.get() as usize;
-    let pool_ref = PoolRef::new(FRAME_BUFFERS, pixel_count * 3);
+    let pool_ref = PoolRef::new(FRAME_BUFFERS, args.size);
 
     // before creating the simulation, so that mistakes are reported right away
-    let writers = Writers::new(&args.outputs, args.size, &pool_ref)?;
+    let writers = Writers::new(&args.outputs, &pool_ref)?;
 
     let mut simulation = match args.threads {
         Some(threads) => Simulation::with_threads(args.size, threads, args.as_settings()),

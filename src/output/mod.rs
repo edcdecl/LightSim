@@ -1,21 +1,20 @@
 //! Everything the program writes.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::panic;
 use std::thread::{self, JoinHandle};
 
-use crossbeam::channel::{self, Sender, TrySendError};
-use light_sim::Size;
+use crossbeam::channel::{self, Receiver, Sender, TrySendError};
 
+use self::format::ImageFormat;
 use self::frame::{FrameRef, PoolRef};
-use self::image::ImageWriter;
-use self::spec::{ImageTarget, Output, Stream};
+use self::spec::{ImageTarget, Output, PathTemplate, Stream};
+use self::target::OpenStream;
 
-mod files;
+pub mod format;
 pub mod frame;
-mod image;
 pub mod spec;
-mod stream;
+mod target;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -48,7 +47,7 @@ const FILE_THREADS: usize = 3;
 pub struct Writers(Vec<Writer>);
 impl Writers {
     /// Opens every output and starts its thread. Every frame that's sent has to come from this pool.
-    pub fn new(outputs: &[Output], size: Size, pool_ref: &PoolRef) -> Result<Self, Error> {
+    pub fn new(outputs: &[Output], pool_ref: &PoolRef) -> Result<Self, Error> {
         outputs
             .iter()
             .map(|output| {
@@ -59,28 +58,30 @@ impl Writers {
                         format,
                         target: ImageTarget::Stream(stream),
                     } => {
-                        let mut writer = ImageWriter::new(format.clone(), size);
-                        let mut file = stream::open(stream)?;
-                        let stream = stream.clone();
+                        let format = format.clone();
+                        let stream = OpenStream::open(stream.clone())?;
 
-                        vec![spawn(pool_ref, move || {
-                            stream::write_images(&mut writer, receiver, &mut file)
-                                .map_err(|source| Error::Write { stream, source })
-                        })]
+                        if stream.is_terminal() {
+                            return Err(Error::Terminal);
+                        }
+
+                        vec![spawn(pool_ref, move || write_to_stream(format, stream, receiver))]
                     }
 
                     Output::Images {
                         format,
                         target: ImageTarget::Files(template),
-                    } => (0..FILE_THREADS)
-                        .map(|_| {
-                            let mut writer = ImageWriter::new(format.clone(), size);
-                            let template = template.clone();
-                            let receiver = receiver.clone();
+                    } => {
+                        (0..FILE_THREADS)
+                            .map(|_| {
+                                let format = format.clone();
+                                let template = template.clone();
+                                let receiver = receiver.clone();
 
-                            spawn(pool_ref, move || files::write_images(&mut writer, &template, receiver))
-                        })
-                        .collect(),
+                                spawn(pool_ref, move || write_to_files(format, &template, receiver))
+                            })
+                            .collect()
+                    }
 
                     Output::Status { .. } => return Err(Error::NotImplemented("status")),
 
@@ -132,6 +133,34 @@ impl Writers {
     }
 }
 
+/// Writes every image to the same place.
+fn write_to_stream(
+    mut format: ImageFormat,
+    mut stream: OpenStream,
+    frames: Receiver<FrameRef>,
+) -> Result<(), Error> {
+    for frame_ref in frames {
+        stream.write(|to| format.write(&frame_ref, to))?;
+    }
+
+    Ok(())
+}
+
+/// Writes each image to its own file. Several threads can do this with the same queue.
+fn write_to_files(
+    mut format: ImageFormat,
+    template: &PathTemplate,
+    frames: Receiver<FrameRef>,
+) -> Result<(), Error> {
+    for frame_ref in frames {
+        let path = template.path(frame_ref.index, frame_ref.time);
+
+        OpenStream::open(Stream::Path(path))?.write(|to| format.write(&frame_ref, to))?;
+    }
+
+    Ok(())
+}
+
 /// Starts a thread that stops the pool when it ends.
 ///
 /// Threads only end early if they fail, panic, or have nobody to write to anymore, and then there's no point in drawing
@@ -152,18 +181,25 @@ fn spawn(
     thread::spawn(move || {
         let _stop_on_drop = stop_on_drop;
 
-        write()
+        match write() {
+            // this is how programs like ffplay say that they've seen enough
+            Err(Error::Write { source, .. }) if source.kind() == ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
     })
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
-    use crossbeam::channel::Receiver;
+    use light_sim::Size;
 
     use super::*;
+
+    const PIXEL: Size = Size::square(NonZeroU32::MIN);
 
     /// One writer that never takes a frame from its queue.
     fn stuck_writer(max_frames: usize) -> (Writers, Receiver<FrameRef>) {
@@ -178,9 +214,8 @@ mod tests {
 
     /// Draws up to `frames` single-pixel frames, and returns how many there were before the pool was stopped.
     fn draw(output: &str, frames: u8) -> (u8, Vec<Error>) {
-        let size = Size::square(1.try_into().unwrap());
-        let pool_ref = PoolRef::new(4, 3);
-        let writers = Writers::new(&[output.parse().unwrap()], size, &pool_ref).unwrap();
+        let pool_ref = PoolRef::new(4, PIXEL);
+        let writers = Writers::new(&[output.parse().unwrap()], &pool_ref).unwrap();
 
         let drawn = (0..frames)
             .map_while(|index| {
@@ -196,7 +231,7 @@ mod tests {
 
     #[test]
     fn queue_has_room_for_every_buffer() {
-        let pool_ref = PoolRef::new(3, 1);
+        let pool_ref = PoolRef::new(3, PIXEL);
         let (writers, receiver) = stuck_writer(3);
 
         for _ in 0..3 {
@@ -209,7 +244,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "unreachable")]
     fn too_many_frames_are_a_bug() {
-        let pool_ref = PoolRef::new(2, 1);
+        let pool_ref = PoolRef::new(2, PIXEL);
         let (writers, _receiver) = stuck_writer(1);
 
         for _ in 0..2 {
@@ -233,6 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn stream_has_every_frame_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("frames");
+
+        let (drawn, errors) = draw(&format!("raw:{}", path.display()), 50);
+        assert_eq!((drawn, errors.len()), (50, 0));
+
+        let expected: Vec<u8> = (0..50).flat_map(|index| [index; 3]).collect();
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn only_a_closed_pipe_is_a_normal_end() {
+        let pool_ref = PoolRef::new(1, PIXEL);
+
+        let fail_with = |kind: ErrorKind| {
+            let stream = Stream::Stdout;
+            let source = kind.into();
+
+            spawn(&pool_ref, || Err(Error::Write { stream, source })).join().unwrap()
+        };
+
+        assert!(fail_with(ErrorKind::BrokenPipe).is_ok());
+        assert!(fail_with(ErrorKind::StorageFull).is_err());
+    }
+
+    #[test]
     fn one_failing_thread_stops_the_pool() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().to_str().unwrap();
@@ -247,7 +309,7 @@ mod tests {
 
     #[test]
     fn panicking_thread_stops_the_pool() {
-        let pool_ref = PoolRef::new(1, 1);
+        let pool_ref = PoolRef::new(1, PIXEL);
 
         assert!(spawn(&pool_ref, || panic!("this panic is part of the test")).join().is_err());
         assert!(pool_ref.take().is_err());

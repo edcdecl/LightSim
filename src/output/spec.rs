@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use clap::ValueEnum;
+use strum::VariantNames;
 
-const FORMATS: &str = "png, ppm, raw, status, saved";
+use super::format::{ImageFormat, ImageFormatName, OptionError, PpmFormat};
+
+/// Every name that can come before the target.
+const FORMAT_NAMES: &str = const_str::concat!(const_str::join!(ImageFormatName::VARIANTS, ", "), ", status, saved");
 
 pub const HELP: &str = "\
 Where to write frames, or text about them, as [FORMAT[,KEY=VALUE]...:]TARGET. Can be given more than once.
@@ -50,20 +53,17 @@ Examples:
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum OutputError {
-    #[error("unknown format '{0}' (expected one of: {FORMATS})")]
+    #[error("unknown format '{0}' (expected one of: {FORMAT_NAMES})")]
     UnknownFormat(String),
 
-    #[error("can't tell the format of '{0}' from its extension; put one of these and a colon in front: {FORMATS}")]
+    #[error("can't tell the format of '{0}' from its extension; put one of these and a colon in front: {FORMAT_NAMES}")]
     NoFormat(String),
 
-    #[error("{format} has no option '{key}'")]
-    UnknownOption { format: &'static str, key: String },
+    #[error(transparent)]
+    Option(#[from] OptionError),
 
     #[error("'{0}' should be KEY=VALUE")]
     MalformedOption(String),
-
-    #[error("'{value}' isn't a valid value for {key}")]
-    InvalidValue { key: String, value: String },
 
     #[error("the target is empty")]
     EmptyTarget,
@@ -119,11 +119,11 @@ impl FromStr for Output {
 
         let format = match format {
             Some(format) => format,
-            None if target == "-" => Format::Image(ImageFormat::Ppm),
+            None if target == "-" => Format::Image(ImageFormat::Ppm(PpmFormat)),
             None => Path::new(target)
                 .extension()
-                .and_then(|extension| ImageFormat::from_name(extension.to_str()?))
-                .map(Format::Image)
+                .and_then(|extension| extension.to_str()?.parse::<ImageFormatName>().ok())
+                .map(|name| Format::Image(name.into()))
                 .ok_or_else(|| OutputError::NoFormat(target.to_owned()))?,
         };
 
@@ -158,34 +158,6 @@ fn split_format(text: &str) -> Option<(&str, &str)> {
     (name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some((format, target))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ImageFormat {
-    Png { compression: Compression },
-    Ppm,
-    Raw,
-}
-impl ImageFormat {
-    /// The format with default options.
-    fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "png" => Some(Self::Png {
-                compression: Compression::Fast,
-            }),
-            "ppm" => Some(Self::Ppm),
-            "raw" => Some(Self::Raw),
-            _ => None,
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Png { .. } => "png",
-            Self::Ppm => "ppm",
-            Self::Raw => "raw",
-        }
-    }
-}
-
 /// What comes before the target. No name can be a single letter, because `split_format` takes those as Windows drives.
 #[derive(Debug)]
 enum Format {
@@ -201,13 +173,13 @@ impl Format {
                 interval: Duration::from_millis(500),
             }),
             "saved" => Some(Self::Saved),
-            name => ImageFormat::from_name(name).map(Self::Image),
+            name => Some(Self::Image(name.parse::<ImageFormatName>().ok()?.into())),
         }
     }
 
     fn name(&self) -> &'static str {
         match self {
-            Self::Image(format) => format.name(),
+            Self::Image(format) => ImageFormatName::from(format).into(),
             Self::Status { .. } => "status",
             Self::Saved => "saved",
         }
@@ -230,44 +202,23 @@ impl Format {
         Ok(format)
     }
 
-    fn set_option(&mut self, key: &str, value: &str) -> Result<(), OutputError> {
-        let invalid = || OutputError::InvalidValue {
-            key: key.to_owned(),
-            value: value.to_owned(),
-        };
-
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), OptionError> {
         match (&mut *self, key) {
-            (Self::Image(ImageFormat::Png { compression }), "compression") => {
-                *compression = Compression::from_str(value, true).map_err(|_| invalid())?;
-            }
+            (Self::Image(format), _) => format.set_option(key, value),
 
             (Self::Status { interval }, "interval") => {
                 *interval = value
                     .parse()
                     .ok()
                     .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(|| OptionError::invalid_value(key, value))?;
+
+                Ok(())
             }
 
-            _ => {
-                return Err(OutputError::UnknownOption {
-                    format: self.name(),
-                    key: key.to_owned(),
-                });
-            }
+            _ => Err(OptionError::unknown(self.name(), key)),
         }
-
-        Ok(())
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
-pub enum Compression {
-    None,
-    Fastest,
-    Fast,
-    Balanced,
-    High,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -420,10 +371,18 @@ fn parse_placeholder(text: &str) -> Option<PathPart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::format::{Compression, PngFormat, RawFormat};
 
-    const FAST_PNG: ImageFormat = ImageFormat::Png {
-        compression: Compression::Fast,
-    };
+    fn png(compression: Compression) -> ImageFormat {
+        ImageFormat::Png(PngFormat::new(compression))
+    }
+
+    fn fast_png() -> ImageFormat {
+        png(Compression::Fast)
+    }
+
+    const PPM: ImageFormat = ImageFormat::Ppm(PpmFormat);
+    const RAW: ImageFormat = ImageFormat::Raw(RawFormat);
 
     fn parse(text: &str) -> Result<Output, OutputError> {
         text.parse()
@@ -454,32 +413,35 @@ mod tests {
     }
 
     #[test]
-    fn format_names() {
-        for name in FORMATS.split(", ") {
+    fn format_names_are_consistent() {
+        assert_eq!(FORMAT_NAMES, "png, ppm, raw, status, saved");
+
+        for name in FORMAT_NAMES.split(", ") {
             assert!(name.len() > 1, "{name} would be taken as a Windows drive");
             assert_eq!(Format::from_name(name).unwrap().name(), name);
+            assert!(HELP.contains(&format!("\n  {name} ")), "{name} isn't in the help");
         }
     }
 
     #[test]
     fn format_comes_from_extension() {
-        assert_eq!(files("out/{:05}.png"), (FAST_PNG, "out/00007.png".to_owned()));
-        assert_eq!(files("out/{:05}.PPM"), (ImageFormat::Ppm, "out/00007.PPM".to_owned()));
-        assert_eq!(parse("video.raw"), Ok(stream(ImageFormat::Raw, "video.raw")));
+        assert_eq!(files("out/{:05}.png"), (fast_png(), "out/00007.png".to_owned()));
+        assert_eq!(files("out/{:05}.PPM"), (PPM, "out/00007.PPM".to_owned()));
+        assert_eq!(parse("video.raw"), Ok(stream(RAW, "video.raw")));
         assert_eq!(parse("/dev/null"), Err(OutputError::NoFormat("/dev/null".to_owned())));
     }
 
     #[test]
     fn explicit_format_overrides_extension() {
-        assert_eq!(parse("png:image.ppm"), Ok(stream(FAST_PNG, "image.ppm")));
-        assert_eq!(parse("raw:/dev/null"), Ok(stream(ImageFormat::Raw, "/dev/null")));
+        assert_eq!(parse("png:image.ppm"), Ok(stream(fast_png(), "image.ppm")));
+        assert_eq!(parse("raw:/dev/null"), Ok(stream(RAW, "/dev/null")));
         assert_eq!(parse("pgn:out.png"), Err(OutputError::UnknownFormat("pgn".to_owned())));
-        assert_eq!(parse("./pgn:out.png"), Ok(stream(FAST_PNG, "./pgn:out.png")));
+        assert_eq!(parse("./pgn:out.png"), Ok(stream(fast_png(), "./pgn:out.png")));
     }
 
     #[test]
     fn stdout() {
-        for (text, format) in [("-", ImageFormat::Ppm), ("ppm:-", ImageFormat::Ppm), ("png:-", FAST_PNG)] {
+        for (text, format) in [("-", PPM), ("ppm:-", PPM), ("png:-", fast_png())] {
             assert_eq!(
                 parse(text),
                 Ok(Output::Images {
@@ -492,22 +454,20 @@ mod tests {
 
     #[test]
     fn windows_drives() {
-        assert_eq!(files(r"C:\out\{:05}.png"), (FAST_PNG, r"C:\out\00007.png".to_owned()));
-        assert_eq!(files(r"raw:C:\out\{:05}.png"), (ImageFormat::Raw, r"C:\out\00007.png".to_owned()));
-        assert_eq!(parse("c:image.png"), Ok(stream(FAST_PNG, "c:image.png")));
+        assert_eq!(files(r"C:\out\{:05}.png"), (fast_png(), r"C:\out\00007.png".to_owned()));
+        assert_eq!(files(r"raw:C:\out\{:05}.png"), (RAW, r"C:\out\00007.png".to_owned()));
+        assert_eq!(parse("c:image.png"), Ok(stream(fast_png(), "c:image.png")));
     }
 
     #[test]
     fn format_options() {
-        let high = ImageFormat::Png {
-            compression: Compression::High,
-        };
+        let high = png(Compression::High);
 
         assert_eq!(parse("png,compression=high:a"), Ok(stream(high, "a")));
-        assert!(matches!(parse("png,compression=11:a"), Err(OutputError::InvalidValue { .. })));
+        assert!(matches!(parse("png,compression=11:a"), Err(OutputError::Option(OptionError::InvalidValue { .. }))));
         assert!(matches!(parse("png,compression:a"), Err(OutputError::MalformedOption(_))));
-        assert!(matches!(parse("png,size=2:a"), Err(OutputError::UnknownOption { .. })));
-        assert!(matches!(parse("ppm,compression=high:a"), Err(OutputError::UnknownOption { .. })));
+        assert!(matches!(parse("png,size=2:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
+        assert!(matches!(parse("ppm,compression=high:a"), Err(OutputError::Option(OptionError::Unknown { .. }))));
     }
 
     #[test]
@@ -524,7 +484,7 @@ mod tests {
 
         for value in ["-1", "nan", "inf", "fast", ""] {
             let text = format!("status,interval={value}:log");
-            assert!(matches!(parse(&text), Err(OutputError::InvalidValue { .. })), "{text}");
+            assert!(matches!(parse(&text), Err(OutputError::Option(OptionError::InvalidValue { .. }))), "{text}");
         }
 
         assert_eq!(parse("status:{}.txt"), Err(OutputError::NotImages("status")));
@@ -535,7 +495,7 @@ mod tests {
         assert_eq!(parse("saved:list"), Ok(Output::Saved { stream: path("list") }));
         assert_eq!(parse("saved:-"), Ok(Output::Saved { stream: Stream::Stdout }));
         assert_eq!(parse("saved:{}.txt"), Err(OutputError::NotImages("saved")));
-        assert!(matches!(parse("saved,interval=1:list"), Err(OutputError::UnknownOption { .. })));
+        assert!(matches!(parse("saved,interval=1:list"), Err(OutputError::Option(OptionError::Unknown { .. }))));
     }
 
     #[test]
@@ -559,7 +519,7 @@ mod tests {
             assert_eq!(files(text).1, path);
         }
 
-        assert_eq!(parse("{{a}}.png"), Ok(stream(FAST_PNG, "{a}.png")));
+        assert_eq!(parse("{{a}}.png"), Ok(stream(fast_png(), "{a}.png")));
 
         for text in ["{batch}.png", "{:5}.png", "{:0}.png", "{:0+5}.png", "{:0999}.png"] {
             assert!(matches!(parse(text), Err(OutputError::InvalidPlaceholder(_))), "{text}");

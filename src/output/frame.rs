@@ -4,6 +4,7 @@ use std::mem;
 use std::ops::Deref;
 use std::time::Duration;
 
+use light_sim::Size;
 use parking_lot::{Condvar, Mutex};
 use triomphe::{Arc, UniqueArc};
 
@@ -14,6 +15,8 @@ pub struct Frame {
 
     /// When the frame was drawn, since the start of the program.
     pub time: Duration,
+
+    pub size: Size,
 
     /// Red, green and blue bytes for each pixel, row by row from the top.
     pub pixels: Box<[u8]>,
@@ -68,6 +71,8 @@ struct Pool {
     changed: Condvar,
 
     capacity: usize,
+
+    size: Size,
 }
 
 /// The pool was stopped, so no more frames should be drawn.
@@ -79,8 +84,10 @@ pub struct Stopped;
 #[derive(Clone)]
 pub struct PoolRef(Arc<Pool>);
 impl PoolRef {
-    /// Creates `count` buffers of `len` bytes each.
-    pub fn new(count: usize, len: usize) -> Self {
+    /// Creates buffers for `count` frames of this size.
+    pub fn new(count: usize, size: Size) -> Self {
+        let len = size.width.get() as usize * size.height.get() as usize * 3;
+
         Self(Arc::new(Pool {
             state: Mutex::new(State {
                 free: vec![vec![0; len].into(); count],
@@ -89,6 +96,7 @@ impl PoolRef {
 
             changed: Condvar::new(),
             capacity: count,
+            size,
         }))
     }
 
@@ -118,6 +126,7 @@ impl PoolRef {
         Ok(FrameMut(UniqueArc::new(Frame {
             index: 0,
             time: Duration::ZERO,
+            size: self.0.size,
             pixels,
             pool: Arc::clone(&self.0),
         })))
@@ -133,10 +142,13 @@ impl PoolRef {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::sync::mpsc;
     use std::thread;
 
     use super::*;
+
+    const PIXEL: Size = Size::square(NonZeroU32::MIN);
 
     fn free(pool_ref: &PoolRef) -> usize {
         pool_ref.0.state.lock().free.len()
@@ -144,7 +156,7 @@ mod tests {
 
     #[test]
     fn buffer_returns_after_the_last_reference() {
-        let pool_ref = PoolRef::new(2, 3);
+        let pool_ref = PoolRef::new(2, PIXEL);
 
         let mut frame = pool_ref.take().unwrap();
         frame.pixels_mut().copy_from_slice(&[1, 2, 3]);
@@ -164,7 +176,7 @@ mod tests {
 
     #[test]
     fn unfinished_frame_returns_its_buffer() {
-        let pool_ref = PoolRef::new(1, 3);
+        let pool_ref = PoolRef::new(1, PIXEL);
 
         drop(pool_ref.take().unwrap());
         assert_eq!(free(&pool_ref), 1);
@@ -172,19 +184,19 @@ mod tests {
 
     #[test]
     fn last_returned_buffer_is_used_first() {
-        let pool_ref = PoolRef::new(3, 1);
+        let pool_ref = PoolRef::new(3, PIXEL);
         let frames = [pool_ref.take().unwrap(), pool_ref.take().unwrap(), pool_ref.take().unwrap()];
 
         for (value, mut frame) in (1..).zip(frames) {
             frame.pixels_mut()[0] = value;
         }
 
-        assert_eq!(pool_ref.take().unwrap().pixels_mut(), [3]);
+        assert_eq!(pool_ref.take().unwrap().pixels_mut()[0], 3);
     }
 
     #[test]
     fn take_waits_for_a_buffer() {
-        let pool_ref = PoolRef::new(1, 1);
+        let pool_ref = PoolRef::new(1, PIXEL);
         let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
         let (sender, receiver) = mpsc::channel();
 
@@ -206,7 +218,7 @@ mod tests {
 
     #[test]
     fn stopping_wakes_a_waiting_take() {
-        let pool_ref = PoolRef::new(1, 1);
+        let pool_ref = PoolRef::new(1, PIXEL);
         let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
         let (sender, receiver) = mpsc::channel();
 
@@ -225,14 +237,14 @@ mod tests {
         assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(Some(Stopped)));
 
         // the frame that was already taken still works
-        assert_eq!(*frame_ref.pixels, [0]);
+        assert_eq!(*frame_ref.pixels, [0; 3]);
         drop(frame_ref);
         assert_eq!(free(&pool_ref), 1);
     }
 
     #[test]
     fn stopped_pool_has_no_frames_even_with_free_buffers() {
-        let pool_ref = PoolRef::new(2, 1);
+        let pool_ref = PoolRef::new(2, PIXEL);
 
         pool_ref.stop();
         assert_eq!(free(&pool_ref), 2);
@@ -241,10 +253,10 @@ mod tests {
 
     #[test]
     fn frames_can_outlive_the_pool() {
-        let pool_ref = PoolRef::new(1, 1);
+        let pool_ref = PoolRef::new(1, PIXEL);
         let frame_ref = pool_ref.take().unwrap().share(0, Duration::ZERO);
 
         drop(pool_ref);
-        assert_eq!(*frame_ref.pixels, [0]);
+        assert_eq!(*frame_ref.pixels, [0; 3]);
     }
 }
