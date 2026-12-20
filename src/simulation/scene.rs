@@ -24,8 +24,7 @@ pub enum SceneError {
 /// A grid with objects and lights in it.
 #[derive(Clone, Debug)]
 pub struct Scene {
-    pub(super) width: usize,
-    pub(super) height: usize,
+    size: Size,
 
     /// The first one is for pixels without an object.
     pub(super) materials: Vec<Material>,
@@ -37,11 +36,12 @@ pub struct Scene {
     pub(super) lights: Vec<Vec<Range<usize>>>,
 }
 impl Scene {
-    /// Objects can overlap if they're made of the same material. Errors have the number of the object, starting from 1.
+    /// Creates a scene of this size, with these objects and lights. Objects can overlap if they're made of the same material.
     ///
     /// # Errors
     ///
-    /// Fails if objects with different materials overlap, or if an object or light isn't in the picture.
+    /// Fails if objects with different materials overlap, if an object doesn't cover any pixels, if a light isn't in the picture,
+    /// or if there are too many different materials. Errors about an object or a light have its number, starting from 1.
     pub fn new(size: Size, objects: &[Object], lights: &[Light]) -> Result<Self, SceneError> {
         let mut scene = Self::empty(size);
 
@@ -58,6 +58,22 @@ impl Scene {
         }
 
         Ok(scene)
+    }
+
+    /// The size of the grid.
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Width of the grid in pixels.
+    pub(super) fn width(&self) -> usize {
+        self.size.width.get() as usize
+    }
+
+    /// Height of the grid in pixels.
+    pub(super) fn height(&self) -> usize {
+        self.size.height.get() as usize
     }
 
     /// The scene that's used if nothing else is asked for.
@@ -77,8 +93,7 @@ impl Scene {
         let height = size.height.get() as usize;
 
         Self {
-            width,
-            height,
+            size,
             materials: vec![Material::CLEAR],
             pixels: vec![0; width * height].into(),
             lights: vec![vec![]; height],
@@ -87,7 +102,7 @@ impl Scene {
 
     /// Returns whether any of it is in the picture.
     fn add_light(&mut self, light: &Light) -> bool {
-        let pixels = light.pixels(self.width, self.height);
+        let pixels = light.pixels(self.width(), self.height());
 
         for &(row, column) in &pixels {
             match self.lights[row].last_mut() {
@@ -112,7 +127,7 @@ impl Scene {
         };
 
         let number = u16::try_from(number).map_err(|_| SceneError::TooManyMaterials)?;
-        let (columns, rows) = shape.bounds(self.width, self.height);
+        let (columns, rows) = shape.bounds(self.width(), self.height());
         let mut covers_anything = false;
 
         for row in rows {
@@ -123,7 +138,7 @@ impl Scene {
                     continue;
                 }
 
-                let pixel = &mut self.pixels[row * self.width + column];
+                let pixel = &mut self.pixels[row * self.width() + column];
 
                 if *pixel != 0 && *pixel != number {
                     let is_in_the_way =

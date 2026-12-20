@@ -2,30 +2,30 @@
 
 use std::ops::Range;
 
+use super::band::{GridWidth, LightColumns};
 use super::mass::{RowHeights, RowMass};
-use super::rows::{BandRows, pixels};
-use super::schedule::{Action, PassScheduler};
+use super::schedule::{Action, BandAssignment, Pass};
 use super::settings::Edge;
 
 /// How high the waves are at each pixel, and how fast that's changing.
 pub struct Waves {
-    width: usize,
+    width: GridWidth,
     height: Box<[f32]>,
     velocity: Box<[f32]>,
 }
 impl Waves {
-    pub fn new(width: usize, rows: usize) -> Self {
+    pub fn new(width: GridWidth, rows: usize) -> Self {
         Self {
             width,
-            height: vec![0.0; width * rows].into(),
-            velocity: vec![0.0; width * rows].into(),
+            height: vec![0.0; width.get() * rows].into(),
+            velocity: vec![0.0; width.get() * rows].into(),
         }
     }
 
     /// Copies some rows of other waves into `rows`.
     pub fn copy_rows(&mut self, rows: Range<usize>, from: &Self, from_rows: Range<usize>) {
-        let to = pixels(rows, self.width);
-        let from_pixels = pixels(from_rows, self.width);
+        let to = self.width.indices_of_rows(rows);
+        let from_pixels = self.width.indices_of_rows(from_rows);
 
         self.height[to.clone()].copy_from_slice(&from.height[from_pixels.clone()]);
         self.velocity[to].copy_from_slice(&from.velocity[from_pixels]);
@@ -46,32 +46,33 @@ pub struct Channel {
     pub accumulated_light: Box<[f32]>,
 }
 impl Channel {
-    pub fn new(width: usize, rows: &BandRows, mass: &[f32], remaining_speed: Option<Box<[f32]>>) -> Self {
+    pub fn new(width: GridWidth, assignment: &BandAssignment, mass: &[f32], remaining_speed: Option<Box<[f32]>>) -> Self {
         Self {
-            waves: Waves::new(width, rows.total()),
-            mass: mass.chunks(width)
+            waves: Waves::new(width, assignment.total()),
+            mass: mass.chunks(width.get())
                 .map(RowMass::new)
                 .collect(),
             remaining_speed,
-            accumulated_light: vec![0.0; width * rows.count].into(),
+            accumulated_light: vec![0.0; width.get() * assignment.grid_rows().len()].into(),
         }
     }
 
-    /// Runs one step for each of the `light_heights`, which are `None` once the light is off. `lights` has the columns that
+    /// Runs a pass. `light_heights` has one for each step, which is `None` once the light is off. `lights` has the columns that
     /// light comes from, for each row.
     pub fn advance(
         &mut self,
-        rows: &BandRows,
-        lights: &[Vec<Range<usize>>],
+        pass: Pass,
+        assignment: &BandAssignment,
+        lights: &LightColumns,
         light_heights: &[Option<f32>],
         exposure: f32,
         edge: Edge,
     ) {
-        for action in PassScheduler::new(rows, light_heights.len()) {
+        pass.for_each_action(assignment, |action| {
             match action {
                 Action::Move { row, step } => {
                     if let Some(light_height) = light_heights[step] {
-                        for columns in &lights[row] {
+                        for columns in lights.row(row) {
                             self.row_height(row)[columns.clone()].fill(light_height);
                         }
                     }
@@ -79,25 +80,27 @@ impl Channel {
                     self.move_row(row);
 
                     // the light in copied rows is collected by the band that they belong to
-                    if rows.own().contains(&row) {
-                        self.expose_row(row, rows.own().start, exposure);
+                    if assignment.own().contains(&row) {
+                        self.expose_row(row, assignment.own().start, exposure);
                     }
                 }
 
-                Action::Accelerate { row } => {
+                Action::Accelerate { row, .. } => {
                     self.accelerate_row(row, edge);
                     self.absorb_row(row);
                 }
             }
-        }
+        });
     }
 
     fn row_height(&mut self, row: usize) -> &mut [f32] {
-        &mut self.waves.height[pixels(row..row + 1, self.waves.width)]
+        let row = self.waves.width.indices_of_row(row);
+
+        &mut self.waves.height[row]
     }
 
     fn move_row(&mut self, row: usize) {
-        let row = pixels(row..row + 1, self.waves.width);
+        let row = self.waves.width.indices_of_row(row);
 
         for (height, velocity) in self.waves.height[row.clone()].iter_mut().zip(&self.waves.velocity[row]) {
             *height += velocity;
@@ -109,8 +112,8 @@ impl Channel {
         let width = self.waves.width;
         let picture_row = row - first_row;
 
-        let light = &mut self.accumulated_light[pixels(picture_row..picture_row + 1, width)];
-        let height = &self.waves.height[pixels(row..row + 1, width)];
+        let light = &mut self.accumulated_light[width.indices_of_row(picture_row)];
+        let height = &self.waves.height[width.indices_of_row(row)];
 
         for (light, height) in light.iter_mut().zip(height) {
             *light += height.abs() * exposure;
@@ -120,11 +123,12 @@ impl Channel {
     /// Pulls each pixel toward the average of its neighbors. Neighbors outside of the grid are 0, except at the sides with
     /// [`Edge::Classic`].
     fn accelerate_row(&mut self, row: usize, edge: Edge) {
-        let Waves { width, height, velocity } = &mut self.waves;
-        let width = *width;
+        let Waves { width: grid_width, height, velocity } = &mut self.waves;
+        let grid_width = *grid_width;
+        let width = grid_width.get();
 
         let mass = &self.mass[row];
-        let row = pixels(row..row + 1, width);
+        let row = grid_width.indices_of_row(row);
         let start = row.start;
 
         let velocity = &mut velocity[row];
@@ -162,7 +166,7 @@ impl Channel {
             return;
         };
 
-        let row = pixels(row..row + 1, self.waves.width);
+        let row = self.waves.width.indices_of_row(row);
 
         for (velocity, remaining) in self.waves.velocity[row.clone()].iter_mut().zip(&remaining_speed[row]) {
             *velocity *= remaining;

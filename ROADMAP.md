@@ -14,6 +14,19 @@ Pictures don't have to stay the same bit for bit, as long as they look about the
 - [x] Measure `pass_steps()` again. It depends on the pixels in each band now, not only on its rows. With 16 threads, that took
       22% less time at 2560x1440, 34% less at 3840x720 and 46% less at 640x2160, and made no difference at 1920x1080 and 4K
 
+## Next: tidying up the simulation
+
+Changes that only move code around, so the pictures must stay the same bit for bit. Check each with the checksums, and the ones
+that touch the order with identical pictures from `--dump-schedule` too.
+
+- [ ] Move `GridWidth` from `band.rs` to `simulation/mod.rs`. It's about the whole grid, and `band.rs` and `waves.rs` then
+      don't depend on each other for it
+- [ ] Move `LightColumns` from `band.rs` to `waves.rs`. Only `Band` builds it and only `Channel` reads it, and then `waves.rs`
+      doesn't import anything from `band.rs`
+- [x] Write `PassScheduler` as plain loops that call a closure for each action, instead of a hand-written `Iterator` that keeps
+      its position in fields. The order must stay exactly the same, which its test checks
+- [ ] `Simulation` keeps its own `width` and `height`, although its `Schedule` already has the size. Keep it in one place
+
 ## 2. Saving and resuming
 
 Two flags that do what they sound like, at the start and the end of the program. No streaming, and no saving in between.
@@ -47,7 +60,8 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [ ] An extra pixel at each end of every row of heights. The edge setting only decides what goes in there, just before a row
       is accelerated, so `accelerate_row()` no longer does the first and last pixel again, and `RowMass::accelerate_pixel()` can
       go. `RowHeights` gets a constructor at the same time. Measure it, because rows no longer start at aligned addresses
-- [ ] `wrap`: light comes back on the opposite edge, in the same row or column. The first and last band become neighbors
+- [ ] `wrap`: light comes back on the opposite edge, in the same row or column. The first and last band become neighbors,
+      which only `Schedule` has to decide, since `advance_band()` reads the neighbors from each `BandAssignment`
 - [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
 - [ ] Make `bye` the default, with new pictures and checksums
 

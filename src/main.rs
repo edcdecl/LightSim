@@ -6,7 +6,7 @@ use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use light_sim::{Scene, Simulation};
+use light_sim::{Schedule, Scene, Simulation};
 
 use self::args::Args;
 use self::output::frame::FramePool;
@@ -119,9 +119,9 @@ fn main() -> ExitCode {
 
     if let Some(path) = &args.dump_schedule {
         let threads = args.threads.unwrap_or_else(Simulation::default_threads);
-        let schedule = light_sim::schedule(args.size, threads, args.batch.get());
+        let schedule = Schedule::new(args.size, threads);
 
-        return match schedule_image::write(path, &schedule) {
+        return match schedule_image::write(path, &schedule, args.batch.get()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 print(&format!("error: {error}\n"));

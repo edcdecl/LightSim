@@ -9,108 +9,21 @@ use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use spin::{Barrier, Mutex, RwLock};
 
 use self::band::{Band, Edges};
-use self::rows::BandRows;
 use self::scene::Scene;
-use self::schedule::{MAX_PASS_STEPS, PassScheduler};
-use self::schedule::Action;
-use self::settings::{Settings, Size};
+use self::schedule::{MAX_PASS_STEPS, Schedule};
+use self::settings::Settings;
 
 mod band;
 mod draw;
 pub mod light;
 mod mass;
 pub mod object;
-mod rows;
 pub mod scene;
 pub(crate) mod schedule;
 pub mod settings;
 mod waves;
 
 const LIGHT_AMPLITUDE: f32 = 12.0;
-
-/// How the grid is split into bands, one for each thread.
-struct Layout {
-    /// Rows in each band, except that the last one can be shorter.
-    band_rows: usize,
-
-    /// The most steps in one pass, which is also how many rows of padding each band has.
-    pass_steps: usize,
-
-    bands: Vec<BandRows>,
-}
-impl Layout {
-    fn new(width: usize, height: usize, threads: NonZeroUsize) -> Self {
-        let band_rows = height.div_ceil(threads.get());
-        let band_count = height.div_ceil(band_rows);
-
-        // the last band can be shorter, and the copies can't reach past a band's direct neighbors
-        let last_band_rows = height - (band_count - 1) * band_rows;
-        let pass_steps = schedule::pass_steps(band_rows * width).min(last_band_rows);
-
-        let bands = (0..band_count)
-            .map(|index| {
-                let is_last = index == band_count - 1;
-
-                BandRows {
-                    count: if is_last { last_band_rows } else { band_rows },
-                    padding: pass_steps,
-                    has_band_above: index > 0,
-                    has_band_below: !is_last,
-                }
-            })
-            .collect();
-
-        Self { band_rows, pass_steps, bands }
-    }
-}
-
-/// What one thread does in a call to [`Simulation::advance`], for looking at.
-pub struct BandSchedule {
-    /// The first row of the grid that belongs to this band.
-    pub first_row: usize,
-
-    /// Rows that belong to this band.
-    pub rows: usize,
-
-    /// Rows of copies above and below. Outside of the grid, they're always zero.
-    pub padding: usize,
-
-    pub has_band_above: bool,
-    pub has_band_below: bool,
-
-    /// What it does in each pass, in order. Rows are counted from the first row of the padding above. Before each pass, all
-    /// threads wait for each other.
-    pub passes: Vec<Vec<Action>>,
-}
-
-/// Lists what each thread does in one call to [`Simulation::advance`] with this many steps. This function only works out the
-/// order, so it's fast and doesn't need a [`Simulation`].
-#[must_use]
-pub fn schedule(size: Size, threads: NonZeroUsize, steps: u32) -> Vec<BandSchedule> {
-    let width = size.width.get() as usize;
-    let height = size.height.get() as usize;
-
-    let Layout { band_rows, pass_steps, bands } = Layout::new(width, height, threads);
-
-    bands.iter()
-        .enumerate()
-        .map(|(index, rows)| {
-            let passes = (0..steps as usize)
-                .step_by(pass_steps)
-                .map(|first_step| PassScheduler::new(rows, pass_steps.min(steps as usize - first_step)).collect())
-                .collect();
-
-            BandSchedule {
-                first_row: index * band_rows,
-                rows: rows.count,
-                padding: rows.padding,
-                has_band_above: rows.has_band_above,
-                has_band_below: rows.has_band_below,
-                passes,
-            }
-        })
-        .collect()
-}
 
 pub struct Simulation {
     settings: Settings,
@@ -121,15 +34,11 @@ pub struct Simulation {
     /// One per thread.
     bands: Box<[Mutex<Band>]>,
 
-    /// Rows in each band, except that the last one can be shorter.
-    band_rows: usize,
-
     /// Two sets for each band, used on alternating passes: while one is being written for the next pass,
     /// neighbors may still be reading the other.
     edges: Box<[[RwLock<Edges>; 2]]>,
 
-    /// The most steps that can be run in one pass.
-    pass_steps: usize,
+    schedule: Schedule,
 
     pool: ThreadPool,
 
@@ -161,14 +70,23 @@ impl Simulation {
     /// Panics if the threads can't be started, or if the edge isn't supported yet.
     #[must_use]
     pub fn with_threads(scene: &Scene, threads: NonZeroUsize, settings: Settings) -> Self {
+        Self::with_schedule(scene, Schedule::new(scene.size(), threads), settings)
+    }
+
+    /// Like [`Simulation::new`], but with a schedule that was chosen in advance. The result is the same for any schedule.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the schedule is for a different size, if the threads can't be started, or if the edge isn't supported yet.
+    #[must_use]
+    pub fn with_schedule(scene: &Scene, schedule: Schedule, settings: Settings) -> Self {
         assert!(settings.edge.is_supported(), "{:?} isn't supported yet", settings.edge);
+        assert_eq!(schedule.size(), scene.size(), "the schedule is for a different size");
 
-        let &Scene { width, height, .. } = scene;
+        let (width, height) = (scene.width(), scene.height());
 
-        let Layout { band_rows, pass_steps, bands } = Layout::new(width, height, threads);
-
-        let bands: Box<[_]> = bands.into_iter().enumerate()
-            .map(|(index, rows)| Band::new(scene, index * band_rows, rows, settings.color_shifts))
+        let bands: Box<[_]> = schedule.bands().iter()
+            .map(|assignment| Band::new(scene, assignment.clone(), settings.color_shifts))
             .collect();
 
         let edges = bands
@@ -187,9 +105,8 @@ impl Simulation {
             width,
             height,
             bands: bands.into_iter().map(Mutex::new).collect(),
-            band_rows,
             edges,
-            pass_steps,
+            schedule,
             pool,
             steps: 0,
         }
@@ -227,29 +144,29 @@ impl Simulation {
     /// Advances one band, and waits for the threads advancing the others before each pass.
     fn advance_band(&self, index: usize, steps: u32, barrier: &Barrier) {
         let mut band = self.bands[index].lock();
-        let end = self.steps + u64::from(steps);
 
-        for (pass, first_step) in (self.steps..end).step_by(self.pass_steps).enumerate() {
-            let edge_set = pass % 2;
+        for pass in self.schedule.passes(steps) {
+            let edge_set = pass.index % 2;
 
             band.share(&mut self.edges[index][edge_set].write());
 
             // every band's edges have to be written before any are read
             barrier.wait();
 
-            if index > 0 {
-                band.update_above(&self.edges[index - 1][edge_set].read());
+            let assignment = &self.schedule.bands()[index];
+
+            if let Some(above) = assignment.band_above() {
+                band.update_above(&self.edges[above][edge_set].read());
             }
 
-            if let Some(below) = self.edges.get(index + 1) {
-                band.update_below(&below[edge_set].read());
+            if let Some(below) = assignment.band_below() {
+                band.update_below(&self.edges[below][edge_set].read());
             }
 
+            let first_step = self.steps + u64::from(pass.first_step);
             let light_heights: [_; MAX_PASS_STEPS] = array::from_fn(|i| self.light_height(first_step + i as u64));
 
-            let steps = (first_step..end).take(self.pass_steps).count();
-
-            band.advance(&light_heights[..steps], self.settings.exposure, self.settings.edge);
+            band.advance(pass, &light_heights[..pass.steps], self.settings.exposure, self.settings.edge);
         }
     }
 
@@ -276,7 +193,7 @@ impl Simulation {
 
         self.pool.install(|| {
             pixels
-                .par_chunks_mut(self.band_rows * self.width * 3)
+                .par_chunks_mut(self.schedule.band_rows() * self.width * 3)
                 .zip(self.bands.par_iter())
                 .for_each(|(pixels, band)| draw::draw(pixels, &band.lock()));
         });

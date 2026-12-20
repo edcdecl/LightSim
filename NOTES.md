@@ -87,7 +87,11 @@ simulation/      the library
 - The grid is split into **bands** of rows, one per thread. Each band owns its memory, so there's no `unsafe`.
 - Each band has **padding**: copies of the rows around it. It runs several steps (a **pass**) before it needs new copies.
   The outdated part of the padding grows by one row per step, so the padding has as many rows as a pass has steps.
-- `PassScheduler` decides the order of rows in a pass: each step follows two rows behind the one before it. This is the tricky
+- **`Schedule` holds every decision about who does what and when**: each band's `BandAssignment` with its rows and neighbors, the steps per pass, and through `Pass` the order
+  within a pass. It's chosen once. `Simulation` carries it out, and `--dump-schedule` draws the same one, so the picture can't
+  differ from a real run. `Simulation::with_schedule` takes one that was chosen in advance, for example with fewer steps per pass
+  for measuring.
+- `Pass::for_each_action` decides the order of rows in a pass: each step follows two rows behind the one before it. This is the tricky
   part, and it has its own test, which follows the order and checks that everything needed is ready. Change it only together
   with that test.
 - Before each pass, a band copies its edge rows into one of **two sets** of `Edges` and waits at the barrier. Then it reads its
@@ -159,7 +163,7 @@ These cases have found mistakes, or would have:
 - uneven batches, like 1, 2, 0, 3, 7, 8, 9, 16, 15, 17, 40, that go past the step where the light turns off
 
 **To find out if a test is any good**, break a copy of the code on purpose and see if the test fails. That was done for the
-reference test (glass mass 0.751 instead of 0.75) and for `PassScheduler`.
+reference test (glass mass 0.751 instead of 0.75) and for the order of a pass.
 
 **For tests with threads**, run the test program itself 40 to 60 times in a loop. Use `recv_timeout` and threads that aren't
 scoped, so that a deadlock fails the test instead of hanging it.
@@ -317,7 +321,7 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 - **Make mistakes impossible to write down** instead of checking for them. `FrameMut` can be drawn to and `FrameRef` can be
   shared, and nothing is both.
 - **Check assumptions** that can't be expressed in types with `unreachable!()`, and a test that gets there on purpose.
-- **Separate the order of things from the things themselves**, like `PassScheduler`. Then the order can be tested alone.
+- **Separate the order of things from the things themselves**, like `Pass::for_each_action`. Then the order can be tested alone.
 - **Separate what from where**, like formats and targets. When code was awkward to name, it usually mixed two jobs.
 - **Find every mistake before the run starts.** Objects, names in a tar and masses are all checked while parsing.
 - **Alternate between two buffers** to need one barrier instead of two.
@@ -339,6 +343,7 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   resort.
 - Long lines of code are better than lines that are wrapped by hand. Only chains are split: each call that really changes the
   output, like `map()`, gets its own line, and `iter()` or `enumerate()` can stay on the line before.
+- Specific names are better than short ones, and long names are fine. A name should cover everything that's in the thing.
 - Newtypes for things with a meaning, and errors with `thiserror`, never strings.
 - `Arc` is `triomphe`'s, mutexes that can wait are `parking_lot`'s. Handles are called `...Ref`, and so are their variables.
 - If a method doesn't use `self`, it's an associated function. Trait bounds also go on the struct.
