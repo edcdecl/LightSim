@@ -8,7 +8,7 @@ use std::time::Instant;
 use light_sim::Simulation;
 
 use self::args::Args;
-use self::output::frame::PoolRef;
+use self::output::frame::FramePool;
 use self::output::{Error, Writers};
 use self::status::Status;
 
@@ -16,8 +16,8 @@ mod args;
 mod output;
 mod status;
 
-/// How many frames can be drawn or waiting to be written at once.
-const FRAME_BUFFERS: usize = 4;
+/// How many frames can be drawn, encoded or waiting to be written at once. More than this didn't help.
+const FRAME_BUFFERS: usize = 6;
 
 /// The exit code that shells give programs that were killed for writing to a closed pipe, which is 128 + SIGPIPE.
 const CLOSED_PIPE: u8 = 141;
@@ -29,10 +29,10 @@ fn print(text: &str) {
 
 /// Draws and writes every frame. Fails if an output can't be opened, and otherwise returns what went wrong later.
 fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
-    let pool_ref = PoolRef::new(FRAME_BUFFERS, args.size);
+    let frame_pool = FramePool::new(FRAME_BUFFERS, args.size);
 
     // before creating the simulation, so that mistakes are reported right away
-    let writers = Writers::new(&args.outputs, &pool_ref)?;
+    let mut writers = Writers::new(&args.outputs, &frame_pool)?;
 
     let mut simulation = match args.threads {
         Some(threads) => Simulation::with_threads(args.size, threads, args.as_settings()),
@@ -43,7 +43,7 @@ fn run(args: &Args, start: Instant) -> Result<Vec<Error>, Error> {
 
     for index in 0..args.frames.map_or(u64::MAX, NonZeroU64::get) {
         // this also fails if an output ended early
-        let Ok(mut frame) = pool_ref.take() else {
+        let Ok(mut frame) = frame_pool.take() else {
             break;
         };
 

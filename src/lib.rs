@@ -321,6 +321,7 @@ impl Simulation {
 
         let pool = ThreadPoolBuilder::new()
             .num_threads(bands.len())
+            .thread_name(|index| format!("simulation {}", index + 1))
             .build()
             .expect("failed to start simulation threads");
 

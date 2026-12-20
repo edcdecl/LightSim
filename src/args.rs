@@ -13,6 +13,9 @@ use crate::output::spec::{self, Output, Stream, Target};
 /// Waves with shorter periods than this are too fast for the grid to carry.
 const MIN_LIGHT_PERIOD: f64 = 4.0;
 
+/// More outputs than this are probably a mistake, for example in a script that builds the command.
+const MAX_EXPECTED_OUTPUTS: usize = 16;
+
 /// Waves grow without limit when anything is heavier than this.
 const MAX_MASS: f32 = 2.0;
 
@@ -199,6 +202,13 @@ pub fn parse() -> Args {
     if args.light_period < MIN_LIGHT_PERIOD {
         eprintln!(
             "warning: with a light period under {MIN_LIGHT_PERIOD} steps, the light will barely leave its source"
+        );
+    }
+
+    if args.outputs.len() > MAX_EXPECTED_OUTPUTS {
+        eprintln!(
+            "warning: there are {} outputs; each has its own thread, and the slowest one holds up the rest",
+            args.outputs.len()
         );
     }
 

@@ -1,12 +1,11 @@
-//! Image formats. Each has its own type with a `write` that turns a frame into bytes, and doesn't know where they go.
-
-use std::io::{self, Write};
+//! Image formats. Each has its own type with an `encode` that turns a frame into an image, and doesn't know where it goes.
 
 use clap::ValueEnum;
 use light_sim::Size;
 use strum::{EnumDiscriminants, EnumString, IntoStaticStr, VariantNames};
 
-use super::frame::Frame;
+use super::frame::FrameRef;
+use super::image::{EncodedImage, ImageBuffers};
 
 /// This also generates `ImageFormatName`, which has the same variants without their data. Names can be parsed, turned into
 /// text and listed.
@@ -28,12 +27,20 @@ impl ImageFormat {
         }
     }
 
-    /// Writes one frame as an image.
-    pub fn write(&mut self, frame: &Frame, to: &mut impl Write) -> io::Result<()> {
+    /// Whether encoding takes long enough to do it on other threads.
+    pub fn is_encoding_slow(&self) -> bool {
         match self {
-            Self::Png(format) => format.write(frame, to),
-            Self::Ppm(PpmFormat) => PpmFormat::write(frame, to),
-            Self::Raw(RawFormat) => RawFormat::write(frame, to),
+            Self::Png(_) => true,
+            Self::Ppm(_) | Self::Raw(_) => false,
+        }
+    }
+
+    /// Takes memory for the image from `buffers` if it needs any.
+    pub fn encode(&self, frame_ref: FrameRef, buffers: &ImageBuffers) -> EncodedImage {
+        match self {
+            Self::Png(format) => format.encode(frame_ref, buffers),
+            Self::Ppm(PpmFormat) => PpmFormat::encode(frame_ref),
+            Self::Raw(RawFormat) => RawFormat::encode(frame_ref),
         }
     }
 }
@@ -84,16 +91,10 @@ pub enum Compression {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PngFormat {
     compression: Compression,
-
-    /// The last image, kept to reuse its memory.
-    encoded: Vec<u8>,
 }
 impl PngFormat {
     pub fn new(compression: Compression) -> Self {
-        Self {
-            compression,
-            encoded: Vec::new(),
-        }
+        Self { compression }
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), OptionError> {
@@ -108,12 +109,12 @@ impl PngFormat {
         }
     }
 
-    fn write(&mut self, frame: &Frame, to: &mut impl Write) -> io::Result<()> {
-        let Size { width, height } = frame.size;
+    fn encode(&self, frame_ref: FrameRef, buffers: &ImageBuffers) -> EncodedImage {
+        let Size { width, height } = frame_ref.size;
 
-        self.encoded.clear();
+        let mut bytes = buffers.take();
 
-        let mut encoder = png::Encoder::new(&mut self.encoded, width.get(), height.get());
+        let mut encoder = png::Encoder::new(&mut *bytes, width.get(), height.get());
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(match self.compression {
@@ -124,12 +125,15 @@ impl PngFormat {
             Compression::High => png::Compression::High,
         });
 
-        let mut writer = encoder.write_header()?;
+        encoder
+            .write_header()
+            .and_then(|mut writer| {
+                writer.write_image_data(&frame_ref.pixels)?;
+                writer.finish()
+            })
+            .expect("writing to memory can't fail, and frames always have the right number of pixels");
 
-        writer.write_image_data(&frame.pixels)?;
-        writer.finish()?;
-
-        to.write_all(&self.encoded)
+        EncodedImage::encoded(frame_ref, bytes)
     }
 }
 
@@ -137,11 +141,10 @@ impl PngFormat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PpmFormat;
 impl PpmFormat {
-    fn write(frame: &Frame, to: &mut impl Write) -> io::Result<()> {
-        let Size { width, height } = frame.size;
+    fn encode(frame_ref: FrameRef) -> EncodedImage {
+        let Size { width, height } = frame_ref.size;
 
-        write!(to, "P6\n{width} {height}\n255\n")?;
-        to.write_all(&frame.pixels)
+        EncodedImage::pixels(frame_ref, format!("P6\n{width} {height}\n255\n"))
     }
 }
 
@@ -149,8 +152,8 @@ impl PpmFormat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawFormat;
 impl RawFormat {
-    fn write(frame: &Frame, to: &mut impl Write) -> io::Result<()> {
-        to.write_all(&frame.pixels)
+    fn encode(frame_ref: FrameRef) -> EncodedImage {
+        EncodedImage::pixels(frame_ref, String::new())
     }
 }
 
@@ -160,38 +163,35 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::output::frame::PoolRef;
+    use crate::output::frame::FramePool;
 
     const PIXELS: &[u8] = b"abcdefghijklmnopqr";
 
-    fn write(mut format: ImageFormat) -> Vec<u8> {
+    fn write(format: &ImageFormat) -> Vec<u8> {
         let size = Size {
             width: 3.try_into().unwrap(),
             height: 2.try_into().unwrap(),
         };
 
-        let mut frame = PoolRef::new(1, size).take().unwrap();
+        let mut frame = FramePool::new(1, size).take().unwrap();
         frame.pixels_mut().copy_from_slice(PIXELS);
         let frame_ref = frame.share(0, Duration::ZERO);
 
-        // the second image can't have anything left over from the first
-        format.write(&frame_ref, &mut Vec::new()).unwrap();
-
         let mut written = Vec::new();
-        format.write(&frame_ref, &mut written).unwrap();
+        format.encode(frame_ref, &ImageBuffers::new()).write(&mut written).unwrap();
         written
     }
 
     #[test]
     fn uncompressed() {
-        assert_eq!(write(ImageFormat::Raw(RawFormat)), PIXELS);
-        assert_eq!(write(ImageFormat::Ppm(PpmFormat)), [b"P6\n3 2\n255\n", PIXELS].concat());
+        assert_eq!(write(&ImageFormat::Raw(RawFormat)), PIXELS);
+        assert_eq!(write(&ImageFormat::Ppm(PpmFormat)), [b"P6\n3 2\n255\n", PIXELS].concat());
     }
 
     #[test]
     fn png() {
         for &compression in Compression::value_variants() {
-            let written = write(ImageFormat::Png(PngFormat::new(compression)));
+            let written = write(&ImageFormat::Png(PngFormat::new(compression)));
 
             let mut reader = png::Decoder::new(Cursor::new(written)).read_info().unwrap();
             assert_eq!(reader.info().size(), (3, 2));
