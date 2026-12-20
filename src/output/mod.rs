@@ -1,6 +1,6 @@
 //! Everything the program writes.
 
-use std::io::{self, ErrorKind};
+use std::io;
 use std::panic;
 use std::thread::{self, JoinHandle};
 
@@ -28,8 +28,16 @@ pub enum Error {
     #[error("can't open {stream}: {source}")]
     Open { stream: Stream, source: io::Error },
 
-    #[error("can't write to {stream}: {source}")]
-    Write { stream: Stream, source: io::Error },
+    #[error("can't write to {stream} after {written} bytes: {source}")]
+    Write {
+        stream: Stream,
+        written: u64,
+        source: io::Error,
+    },
+
+    /// The program reading our output exited, either on purpose, like when ffplay is closed, or because it failed.
+    #[error("stopped early: {stream} was closed after {written} bytes")]
+    Closed { stream: Stream, written: u64 },
 }
 
 /// Writes every image to the same place.
@@ -80,11 +88,7 @@ fn spawn(
     thread::spawn(move || {
         let _stop_on_drop = stop_on_drop;
 
-        match write() {
-            // this is how programs like ffplay say that they've seen enough
-            Err(Error::Write { source, .. }) if source.kind() == ErrorKind::BrokenPipe => Ok(()),
-            result => result,
-        }
+        write()
     })
 }
 
@@ -283,21 +287,6 @@ mod tests {
 
         let expected: Vec<u8> = (0..50).flat_map(|index| [index; 3]).collect();
         assert_eq!(fs::read(path).unwrap(), expected);
-    }
-
-    #[test]
-    fn only_a_closed_pipe_is_a_normal_end() {
-        let pool_ref = PoolRef::new(1, PIXEL);
-
-        let fail_with = |kind: ErrorKind| {
-            let stream = Stream::Stdout;
-            let source = kind.into();
-
-            spawn(&pool_ref, || Err(Error::Write { stream, source })).join().unwrap()
-        };
-
-        assert!(fail_with(ErrorKind::BrokenPipe).is_ok());
-        assert!(fail_with(ErrorKind::StorageFull).is_err());
     }
 
     #[test]
