@@ -98,6 +98,10 @@ pub struct Args {
         value_parser = parse_color_shifts
     )]
     pub color_shifts: [f32; 3],
+
+    /// Let light that leaves on the left or right come back on the other side, like in the original version
+    #[arg(long)]
+    pub wrap_sides: bool,
 }
 impl Args {
     pub fn as_settings(&self) -> Settings {
@@ -106,6 +110,7 @@ impl Args {
             light_period: self.light_period,
             exposure: self.exposure,
             color_shifts: self.color_shifts,
+            wrap_sides: self.wrap_sides,
         }
     }
 

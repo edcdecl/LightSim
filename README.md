@@ -73,6 +73,7 @@ The formats are `png`, `ppm` and `raw`. `light-sim --help` explains all options 
 | `--light-steps 1000` | how long the light stays on |
 | `--light-period 12` | the length of the waves |
 | `--exposure 0.001` | how quickly the picture gets brighter |
+| `--wrap-sides` | light that leaves on the left or right comes back on the other side. Otherwise, all edges reflect it |
 | `--status` | prints the speed every half second |
 
 ### Objects
@@ -107,9 +108,8 @@ shines to both sides:
 ![Two points of light make a fan of bright and dark stripes, and a beam that shines to the right through a glass disc](docs/lights.jpg)
 
 ```sh
-# the double-slit experiment. The black strip at the edge keeps light from coming back in on the other side
-light-sim --light 60/370 --light 60/430 --light-period 16 --exposure 0.008 \
-          --object rectangle,x=10,y=400,width=20,height=800,absorb=0.1,tint=0 -o - | ffplay -
+# the double-slit experiment
+light-sim --light 60/370 --light 60/430 --light-period 16 --exposure 0.008 --object none -o - | ffplay -
 
 # a beam to the right, with something black behind it
 light-sim --light 100/300/100/420 --object rectangle,x=92,y=360,width=12,height=150,material=black \

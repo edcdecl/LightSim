@@ -6,7 +6,6 @@ use std::ops::Range;
 use super::rows::{BandRows, pixels};
 use super::scene::Scene;
 use super::waves::{Channel, Waves};
-use super::settings::Settings;
 
 /// Some neighboring rows of the grid, with copies of the rows around them.
 pub struct Band {
@@ -23,7 +22,7 @@ pub struct Band {
 }
 impl Band {
     /// `first_row` is where the band starts in the grid.
-    pub fn new(scene: &Scene, first_row: usize, rows: BandRows, settings: &Settings) -> Self {
+    pub fn new(scene: &Scene, first_row: usize, rows: BandRows, color_shifts: [f32; 3]) -> Self {
         let width = scene.width;
 
         // the material of each pixel. Outside of the grid, it doesn't matter what this is
@@ -45,7 +44,7 @@ impl Band {
         let tint = materials[pixels(rows.own(), width)].iter().map(|material| material.tint).collect();
 
         let channels = array::from_fn(|color| {
-            let mass = materials.iter().map(|material| material.mass + settings.color_shifts[color]).collect();
+            let mass = materials.iter().map(|material| material.mass + color_shifts[color]).collect();
 
             let has_absorption = materials.iter().any(|material| material.absorption[color] > 0.0);
 
@@ -69,9 +68,9 @@ impl Band {
 
     /// Runs one step for each of the `light_heights`. The copies of other bands' rows have to be up to date, and there can't
     /// be more steps than rows of padding.
-    pub fn advance(&mut self, light_heights: &[Option<f32>], exposure: f32) {
+    pub fn advance(&mut self, light_heights: &[Option<f32>], exposure: f32, wrap_sides: bool) {
         for channel in &mut self.channels {
-            channel.advance(&self.rows, &self.lights, light_heights, exposure);
+            channel.advance(&self.rows, &self.lights, light_heights, exposure, wrap_sides);
         }
     }
 

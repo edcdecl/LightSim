@@ -57,15 +57,15 @@ Done: `png`, `ppm` and `raw`, to a stream, to one file per frame or in a `tar`, 
 
 ## 4. `--wrap-sides`
 
-Waves leak from the left side to the right one and back, shifted by a row, because `accelerate_row()` treats the grid as one
+Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
 long line. The C++ version does this too. It was hard to see until lights could be near the sides.
 
-- [ ] Off by default: the missing neighbor of the first and last pixel of a row is 0, like above and below the grid. Handle
+- [x] Off by default: the missing neighbor of the first and last pixel of a row is 0, like above and below the grid. Handle
       those two pixels separately, so that the loop for the rest stays vectorized
-- [ ] `--wrap-sides` turns the old behavior on
-- [ ] The reference test turns it on, so it can keep comparing with the C++ version
-- [ ] Test that nothing gets from one side to the other without it, also for grids that are 1 or 2 pixels wide
-- [ ] README: remove the black strip from the double slit, and make both pictures with lights and objects again if they change
+- [x] `--wrap-sides` turns the old behavior on
+- [x] The reference test turns it on, so it can keep comparing with the C++ version
+- [x] Test that nothing gets from one side to the other without it, also for grids that are 1 or 2 pixels wide
+- [x] README: remove the black strip from the double slit, and make both pictures with lights and objects again if they change
 
 ## 5. Saving and resuming
 

@@ -22,6 +22,9 @@ pub struct Settings {
 
     /// Added to the mass for red, green and blue, so that objects bend each color differently.
     pub color_shifts: [f32; 3],
+
+    /// Lets waves that leave on one side come back on the other, shifted by a row. The original C++ version does this.
+    pub wrap_sides: bool,
 }
 impl Settings {
     /// The same as [`Settings::default`], but usable in constants.
@@ -32,6 +35,7 @@ impl Settings {
             light_period: TAU / 0.8,
             exposure: 0.0005,
             color_shifts: [0.06, 0.0, -0.06],
+            wrap_sides: false,
         }
     }
 }

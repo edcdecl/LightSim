@@ -91,7 +91,7 @@ impl Simulation {
                     has_band_below: !is_last,
                 };
 
-                Band::new(scene, index * band_rows, rows, &settings)
+                Band::new(scene, index * band_rows, rows, settings.color_shifts)
             })
             .collect();
 
@@ -172,7 +172,8 @@ impl Simulation {
             let light_heights: [_; MAX_PASS_STEPS] = array::from_fn(|i| self.light_height(first_step + i as u64));
 
             let steps = (first_step..end).take(self.pass_steps).count();
-            band.advance(&light_heights[..steps], self.settings.exposure);
+
+            band.advance(&light_heights[..steps], self.settings.exposure, self.settings.wrap_sides);
         }
     }
 
@@ -236,11 +237,18 @@ mod tests {
     }
 
     fn draw_scene(scene: &Scene, threads: usize, steps: u32) -> Vec<[u8; 3]> {
-        let mut simulation = Simulation::with_threads(scene, threads.try_into().unwrap(), SETTINGS);
+        draw_with(SETTINGS, scene, threads, steps)
+    }
+
+    fn draw_with(settings: Settings, scene: &Scene, threads: usize, steps: u32) -> Vec<[u8; 3]> {
+        let mut simulation = Simulation::with_threads(scene, threads.try_into().unwrap(), settings);
+
         simulation.advance(steps);
 
         let mut pixels = vec![[0; 3]; simulation.width() * simulation.height()];
+
         simulation.render(pixels.as_flattened_mut());
+
         pixels
     }
 
@@ -349,6 +357,86 @@ mod tests {
                 assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1), "{row} {column}: {a:?} {b:?}");
             }
         }
+    }
+
+    const WRAP_SIDES: Settings = Settings {
+        wrap_sides: true,
+        ..SETTINGS
+    };
+
+    /// Nothing gets through a perfect mirror, so a grid has to look the same as one that's wider, with mirrors next to it.
+    #[test]
+    fn sides_are_closed() {
+        const HEIGHT: u32 = 40;
+        const MIRROR_WIDTH: u32 = 2;
+
+        // narrow grids are completely white with more than this
+        let settings = Settings {
+            exposure: 0.001,
+            ..DEFAULT_SETTINGS
+        };
+
+        let mirror = |x: u32| Object {
+            shape: Shape::rectangle(Point { x: x.into(), y: 20.0 }, MIRROR_WIDTH.into(), 100.0),
+            material: Material {
+                absorption: [1.0; 3],
+                ..Material::CLEAR
+            },
+        };
+
+        // one at each side
+        let lights = |width: u32, left: u32| {
+            [(0, 5.0), (width - 1, 30.0)].map(|(x, y)| Light::point(Point { x: (left + x).into(), y }))
+        };
+
+        for width in [1, 2, 3, 4, 9, 33] {
+            let scene = Scene::new(size(width, HEIGHT), &[], &lights(width, 0)).unwrap();
+
+            let wide = MIRROR_WIDTH + width + MIRROR_WIDTH;
+            let mirrors = [mirror(MIRROR_WIDTH / 2), mirror(wide - MIRROR_WIDTH / 2)];
+            let wide_scene = Scene::new(size(wide, HEIGHT), &mirrors, &lights(width, MIRROR_WIDTH)).unwrap();
+
+            let expected: Vec<[u8; 3]> = draw_with(settings, &wide_scene, 1, 100)
+                .chunks(wide as usize)
+                .flat_map(|row| &row[MIRROR_WIDTH as usize..][..width as usize])
+                .copied()
+                .collect();
+
+            for threads in [1, 3] {
+                assert!(draw_with(settings, &scene, threads, 100) == expected, "{width} wide, {threads} threads");
+            }
+
+            let wrapping = Settings {
+                wrap_sides: true,
+                ..settings
+            };
+
+            assert!(draw_with(wrapping, &scene, 1, 100) != expected, "{width} wide doesn't wrap");
+        }
+    }
+
+    /// Light on the left of a wall can only get to the right around the sides.
+    #[test]
+    fn wrapping_goes_around_walls() {
+        let wall = Object {
+            shape: Shape::rectangle(Point { x: 50.0, y: 50.0 }, 10.0, 200.0),
+            material: Material {
+                absorption: [1.0; 3],
+                ..Material::CLEAR
+            },
+        };
+
+        let light = Light::point(Point { x: 5.0, y: 50.0 });
+        let scene = Scene::new(size(SIDE, SIDE), &[wall], &[light]).unwrap();
+
+        let is_dark_on_the_right = |settings: Settings| {
+            draw_with(settings, &scene, 3, 100)
+                .chunks(SIDE as usize)
+                .all(|row| row[55..].iter().all(|pixel| *pixel == [0; 3]))
+        };
+
+        assert!(is_dark_on_the_right(SETTINGS));
+        assert!(!is_dark_on_the_right(WRAP_SIDES));
     }
 
     #[test]

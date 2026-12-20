@@ -5,12 +5,17 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
-use light_sim::{DEFAULT_SETTINGS, Material, Scene, Simulation, Size};
+use light_sim::{DEFAULT_SETTINGS, Material, Scene, Settings, Simulation, Size};
 
 const SIZE: Size = Size::square(NonZeroU32::new(200).unwrap());
 
 /// The light has been off for a while by now.
 const STEPS: u32 = 464;
+
+const SETTINGS: Settings = Settings {
+    wrap_sides: true,
+    ..DEFAULT_SETTINGS
+};
 
 #[test]
 fn matches_cpp_version() {
@@ -22,7 +27,7 @@ fn matches_cpp_version() {
 
     reader.next_frame(&mut expected).unwrap();
 
-    let mut simulation = Simulation::new(&Scene::with_disc(SIZE, Material::GLASS), DEFAULT_SETTINGS);
+    let mut simulation = Simulation::new(&Scene::with_disc(SIZE, Material::GLASS), SETTINGS);
 
     simulation.advance(STEPS);
 

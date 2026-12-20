@@ -34,6 +34,9 @@ The light source is a set of pixels whose height is overwritten with a sine wave
   like 0.1, so that waves get in and fade out.
 - **Amplitude and exposure do the same thing**, because everything is linear until it's drawn. That's why there's only
   `--exposure`.
+- **The edges of the grid are mirrors**, because everything outside is always 0, like a pixel with an absorption of 1. A test uses
+  this: a grid has to look the same as a wider one with mirrors at its sides. With `--wrap-sides`, the left and right are
+  connected instead, shifted by a row, like in the C++ version.
 - At most one pixel per step is how far anything can travel. Tests use this to know that nothing has reached an edge yet.
 
 ### Where it came from
@@ -128,10 +131,11 @@ cargo test --test reference       # not part of cargo test, because it has test 
 **The quickest check that nothing changed** is a checksum. It takes a second and covers the simulation, drawing and encoding:
 
 ```sh
-light-sim --frames 60 -o png:- | sha256sum      # starts with 4d18d43fec3ab710
+light-sim --frames 60 -o png:- | sha256sum                   # starts with 5259ffbae93ea84a
+light-sim --frames 60 --wrap-sides -o png:- | sha256sum      # starts with 4d18d43fec3ab710
 ```
 
-Write down the new one whenever the default picture is supposed to change, which `--wrap-sides` will do.
+Write down the new ones whenever the pictures are supposed to change. The second one is from before `--wrap-sides` existed.
 
 **For changes to `advance()`**, build a small program that depends on the old and the new library, and compare every pixel. Two
 crates can't have the same name *and* version, so give the old copy another name. These cases have found mistakes, or would have:
@@ -152,6 +156,9 @@ reader leaves early, `/dev/full`, a missing folder, Ctrl-C once and twice, and s
 
 **To look at pictures**, draw one frame with many steps (`--frames 1 --batch 2000`), and put several next to each other with
 `ffmpeg`'s `tile` or `hstack` filter. Looking at them has shown problems that no test would have.
+
+**The pictures in the README** are frames with many steps: 2096 for `light.jpg`, 2000 for `objects.jpg`, and 1300 and 1800 for
+`lights.jpg`. They're scaled and put together by `ffmpeg`, with `-q:v 2`.
 
 ## Measuring speed
 
@@ -200,6 +207,8 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   float from 0 to 255, which was checked for all of them.
 - Once, naming the threads made `render()` almost 3 times slower, without touching it: the crate was split into compile units
   differently. `codegen-units = 1` prevents that. Keep it.
+- `accelerate_row()` runs its loop over the whole row, and then does the first and last pixel again if the sides don't wrap.
+  Leaving them out of the loop was 3-11% slower at widths from 800 to 3840, and up to 25% at 33.
 - Cut slices to the same length before a loop, so that the bounds checks disappear.
 - To look at the assembly: `cargo rustc --release --lib -- --emit asm`. Instructions that end in `ps` with `ymm` registers are
   good, and `ss` means one number at a time. `llvm-mca -mcpu=znver3` estimates cycles.
