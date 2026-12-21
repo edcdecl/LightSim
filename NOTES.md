@@ -104,7 +104,23 @@ src/
   faster than 16 times `advance(1)`, and more threads than cores are very slow.
 - Shapes are turned into pixels once, at the start. Their number and complexity don't matter for speed.
 
-### Outputs
+### Words for the grid
+
+These are for the redesign in section 3 of `ROADMAP.md`. Not all of them exist in the code yet.
+
+- **Picture**: what's drawn, `--size` pixels.
+- **Grid**: what's simulated. Now it's the same as the picture. With `bye`, it may be bigger: the picture and an absorbing layer
+  around it.
+- **Cell**: one place in the grid, with a height, a velocity, a mass and maybe how much it absorbs, for each color.
+- **Edge cells**: one row and column of cells all around the grid. They aren't simulated. `--edge` decides what's in them right
+  before they're read, and that's the only place where it does anything.
+- **Band**: the rows of the grid that one thread simulates.
+- **Copies**: rows of a neighboring band that a band keeps next to its own, so that it can run several steps before the threads
+  wait for each other. Only bands that are really neighbors have them. Now this is called padding, and the padding of the first
+  and last band is also the top and bottom edge.
+- **Stride**: how many cells apart two rows are in memory. It's more than the width, so that every row starts at a 64-byte
+  boundary and has room for its edge cells, and it's never a multiple of 4 KB.
+
 
 ```
 main loop ──> FrameRef ──> encoder threads ──> ImageRef, in order ──> one thread per output
@@ -295,6 +311,59 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 - Other barriers that were tried: `std`'s and `hurdles` also work. `usync`'s got stuck and gave wrong pictures.
 - `rayon`'s parallel iterators were slower than a single thread here: two loops per step that take less than 0.1 ms each are
   too short for handing out work. `orx-parallel` was better, but the barrier was twice as fast as that.
+- **Aligned rows were measured** for the redesign, in a copy where every row of heights and velocities starts at a 64-byte
+  boundary and ends with at least one cell that's always 0, which is the edge for `reflect`. "Simpler" also lets the
+  acceleration loop run over whole AVX2 registers, through those cells, so its scalar end and the second pass for the first and
+  last pixel go away. All three drew the same pictures in 66 cases. Time compared to now:
+
+  | | Aligned | Aligned and simpler |
+  |---|---|---|
+  | 800x50 to 3840x135, 1 thread, pinned, one program | -6 to -10% | -6 to -12% |
+  | 800x800, 16 threads | +1% | -14% |
+  | 1920x1080, 16 threads | -1 to +1% | -2 to 0% |
+  | 3840x2160, 16 threads | -4% | -3% |
+
+  So aligned rows are at least as fast, and with one thread clearly faster. The simpler loop is never slower.
+- **A profile with `perf`** showed where the time goes, with the disc scene. "Copying" is `memmove` in `Waves::copy_rows`:
+
+  | | 1920x1080, 16 threads | 3840x2160, 16 threads | 1920x68, 1 thread |
+  |---|---|---|---|
+  | Acceleration loop | 23% | 36% | 54% |
+  | `move_row` | 19% | 21% | 19% |
+  | `expose_row` | 15% | 15% | 20% |
+  | Copying rows between bands | 23% | 18% | almost none |
+  | Waiting at the barrier | 13% | 2% | none |
+  | Instructions per cycle | 0.40 | 0.82 | 1.9 |
+
+  - **Copying is done twice:** each band copies its edge rows into `Edges` before every pass, and its neighbors copy them out
+    again. With 16 threads at once, from rows that have left the cache, each thread only gets about 1 GB/s, against 40 GB/s
+    alone. A copy where each band copies straight from its neighbors' rows, between two barriers, took 9-15% less time, and
+    12-24% less with threads pinned to cores. `Edges` is also 24 MB at 1920x1080, which competes for the cache.
+  - **Most of the waiting comes from threads being moved between cores**, not from uneven bands. Pinned, it drops from about
+    10% to 1-5%, and 1920x1080 took 14% less time. Spreading leftover rows evenly would only gain about 1.5%. But a process
+    restricted to exactly 16 CPUs with `taskset` got 2-4 times slower, because a spinning thread that gets preempted holds up
+    all the others. Pinning needs a barrier that sleeps after spinning briefly.
+  - **The cache is too small at 1920x1080:** a band with its copies is about 6 MB, and each core gets about 4 MB of L3, so every
+    pass reads it from memory again. That's why there are only 0.4 instructions per cycle. When a band fits into 4 MB, 16
+    threads are almost as fast per band as one thread alone.
+  - **Moving and adding up the light in one loop** gained nothing: the same or 2% slower.
+
+  How it was done: `perf` from `/usr/lib/linux-tools-*/perf`, because the `perf` command is for another kernel, with
+  `perf_event_paranoid` at 1. `perf report` puts samples in the innermost inlined function, which is mostly the standard library,
+  so each sample's chain of inlined calls was resolved with `nm` and `addr2line -i` to find which of our functions it was in.
+  Call graphs with `--call-graph dwarf` showed who calls `memmove`.
+- **The number of threads interacts with the cache.** Frames per second of the whole program:
+
+  | Size, output | 16 threads | 15 | 14 | 12 | 8 |
+  |---|---|---|---|---|---|
+  | 800x800, PNG | **346** | 336 | 337 | 333 | 270 |
+  | 800x800, raw | 401 | 421 | **440** | 411 | 361 |
+  | 1920x1080, PNG | 63 | 67 | **69** | 50 | 63 |
+  | 1920x1080, raw | 66 | 69 | **75** | 61 | 68 |
+
+  Fewer threads help just as much without encoder threads (`raw`), so it's not mainly the encoders. 12 threads at 1920x1080 is
+  slower than both 14 and 8: with 90 rows per band, `pass_steps()` switches to 16 steps, and the band's work no longer fits into
+  its share of the cache. `pass_steps()` was only measured with 16 threads.
 - Drawing is about 3% of a frame. Encoding PNGs with `fast` takes about as long as simulating. `balanced` takes up to 30 times as
   long and makes busy frames only 5-10% smaller.
 

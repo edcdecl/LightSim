@@ -72,12 +72,16 @@ What it should be:
   so the stride should avoid that
 - **One layout for everything with a value for each pixel**, also the accumulated light, instead of `grid_rows()`,
   `assigned_rows()` and their arithmetic
+- **Each band's work in a pass fits into its share of the cache**, about 4 MB of L3 per core on a 5950X. Now a band at 1920x1080
+  is about 6 MB, so every pass reads it from memory again. See the profile in `NOTES.md`
 
 Steps:
 
-- [ ] Write down the words and what each part is for in `NOTES.md`: picture, grid, edge cells, copies, stride
-- [ ] Measure aligned rows in a copy first: the same simulation with a stride rounded up, against now. That decides whether
-      alignment is only simpler or also faster
+- [x] Write down the words and what each part is for in `NOTES.md`: picture, grid, edge cells, copies, stride
+- [x] Measure aligned rows in a copy first: the same simulation with a stride rounded up, against now. That decides whether
+      alignment is only simpler or also faster. It's both: 6-12% faster with one thread, and the same or faster with 16
+- [ ] Copy rows between bands once, straight from a neighbor's rows into a band's copies, between two barriers, instead of into
+      `Edges` and out again. `Edges` goes away. That took 9-15% less time at large sizes, and up to 24% with pinned threads
 - [ ] A type for the layout of a row, which replaces `GridWidth`: where the grid's cells start in a row, the stride, and the
       edge cells. Everything with a value for each pixel uses it, also the accumulated light
 - [ ] Edge cells at the sides, filled by `--edge`. `accelerate_row()` no longer does the first and last pixel again, and
@@ -86,6 +90,12 @@ Steps:
       band has neighbors
 - [ ] Measure every step, because rows start at other addresses and the hot loop changes. Small changes to it have cost 3-25%
       before
+- [ ] Make a band's work in a pass fit into the cache: fewer bytes for each cell, all colors in one sweep, or splitting bands
+      into tiles. Then choose the number of threads and steps per pass together, from the size of the bands and the cache,
+      instead of `pass_steps()`'s table, which was only measured with 16 threads. With 14 threads, 1920x1080 is already 10%
+      faster than with 16
+- [ ] Pin each thread to a core, with neighboring bands on the same CCD, together with a barrier that sleeps after spinning
+      briefly. Pinning made 1920x1080 14% faster, but spinning threads that get preempted hold up all the others
 
 ## 4. `--edge`
 
@@ -135,7 +145,6 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [ ] Objects from an image, like `--object-image lens.png`
 - [ ] Outputs that start a command, like `'ppm:|ffplay -'`. The command's exit code tells whether it failed or was closed
       on purpose
-- [ ] Pin threads to cores
 
 ## After this is done: `imgtee`
 
