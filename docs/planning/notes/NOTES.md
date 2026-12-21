@@ -1,7 +1,7 @@
 # Notes
 
 What was learned while working on this, so that nobody has to find it out twice.
-Plans are in `docs/planning/ROADMAP.md`, the proposal for the new core is in `docs/planning/DESIGN.md`, and how to use the program is in `README.md`.
+Plans are in `docs/planning/ROADMAP.md`, the proposal for the new core is in `docs/planning/v3/DESIGN.md`, and how to use the program is in `README.md`.
 
 Read this file first: what matters, and how to work together.
 The rest is in:
@@ -11,7 +11,7 @@ The rest is in:
 - `checking.md`: how to check changes, and how to measure speed
 - `measurements.md`: what was measured, and what came out
 - `rust.md`: Cargo, Rust, and techniques that worked
-- `docs/planning/agent-*.md`: what agents were asked, what they found, and what came of it
+- `docs/planning/v3/findings/agent-*.md`: what agents were asked, what they found, and what came of it
 
 ## What matters
 
@@ -40,7 +40,7 @@ The number of threads still shouldn't change the picture, because that's the eas
 - Markdown files have one sentence per line, and lines aren't wrapped otherwise.
   Diffs then only show the sentences that changed, and nothing has to be rewrapped after an edit.
   Tables, headings and code blocks stay as they are.
-  The exception is `docs/planning/DESIGN_DEFENSE.md`, which is written as an opinion in paragraphs, to be read rather than diffed.
+  The exception is `docs/planning/v3/DESIGN_DEFENSE.md`, which is written as an opinion in paragraphs, to be read rather than diffed.
 - Long lines of code are better than lines that are wrapped by hand.
   Only chains are split: each call that really changes the output, like `map()`, gets its own line, and `iter()` or `enumerate()` can stay on the line before.
 - Specific names are better than short ones, and long names are fine.
@@ -52,7 +52,7 @@ The number of threads still shouldn't change the picture, because that's the eas
 - Long measurements and investigations can go to an agent, so the conversation doesn't fill up.
   Its prompt needs the measuring rules from `checking.md`, the paths it can use, what's known so far, and what to find out.
   It works in the scratchpad only, and nothing else is measured while it runs.
-  Its report, and what came of it, goes into a file in `docs/planning/`, like `agent-20261220T194229-0600-profiling.md`.
+  Its report, and what came of it, goes into the `findings` folder of the version being planned, like `docs/planning/v3/findings/agent-20261220T194229-0600-profiling.md`.
 - Several changes often go into one commit after a review: small commits are made, a starting point is tagged, like `review-base`, and `git reset --soft review-base` shows the whole series as one diff, which can then be committed as one.
   Commit messages are only needed when asked for, not while a review is going on.
   They describe what becomes possible, like "Make saving and continuing the simulation possible".

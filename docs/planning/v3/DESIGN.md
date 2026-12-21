@@ -1,6 +1,6 @@
 # Proposal: a new core for the simulation
 
-This is a proposal for section 3 of `ROADMAP.md`, to be agreed on before any code is written.
+This is a proposal for section 3 of `docs/planning/ROADMAP.md`, to be agreed on before any code is written.
 It prepares version 3: the tag `v2` marks the code before this redesign, and `v3` will be tagged when the new core has replaced the old one, at step 7 of the order below.
 It's based on the measurements in `docs/planning/notes/measurements.md`: aligned rows, the profile, the barrier traces, and why some bands take longer.
 Once it's built, what turned out to be right moves into the notes, and this file goes away.
