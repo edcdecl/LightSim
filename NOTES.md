@@ -347,6 +347,34 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
     pass reads it from memory again. That's why there are only 0.4 instructions per cycle. When a band fits into 4 MB, 16
     threads are almost as fast per band as one thread alone.
   - **Moving and adding up the light in one loop** gained nothing: the same or 2% slower.
+- **When threads arrive at the barrier** was traced for every pass, with 16 threads and 16 steps for each call of `advance()`:
+
+  | Case | Computing in a pass | Waiting for the last thread, median / 99th / 99.9th percentile | Letting them go after it |
+  |---|---|---|---|
+  | 800x800, pinned | 196 µs | 22 / 185 / 201 µs | 8 µs |
+  | 800x800, not pinned | 223 µs | 192 / 351 / 555 µs | 8 µs |
+  | 1920x1080, pinned | 3.4 ms | 1.4 / 2.2 / 14 ms | 9 µs |
+  | 1920x1080, not pinned | 3.9 ms | 2.8 / 5.0 / 5.5 ms | 13 µs |
+  | 1920x1080, pinned, 5 busy loops alongside | 3.6 ms | 1.5 / 2.2 / 36 ms | 9 µs |
+  | 1920x1080, `taskset -c 0-15` | 3.4 ms | 7.3 / 21 / 27 ms | 5.6 ms |
+
+  - **Most of the waiting is uneven work, not preemption.** At 1920x1080, threads wait about 1.4 ms for the last one, on 3.4 ms
+    of computing. Pinned, it's the same bands almost every time: the bands through the glass disc at 800x800, band 5 in 80% of
+    passes at 4K. Bands on the first CCD arrived about 170 µs later than on the second, and the last band, which is shorter,
+    usually first. Not pinned, the last one is almost random. The rows are nearly even, so some rows or cores cost more.
+  - **Long waits predict long waits.** Not pinned at 800x800, there's a separate group of waits of 1-5 ms, which is preemption.
+    Once a wait was longer than 500 µs, half of them were longer than 1.8 ms.
+  - **`spin::Barrier` lets threads go slowly:** 8-13 µs after the last one arrives, because waiters keep taking the fair lock and
+    the last one queues behind them. When a waiter that holds a place in that queue is preempted, everyone stalls, which is the
+    5.6 ms with `taskset`. Waking a sleeping thread takes 3-6 µs on the same computer.
+  - **Pinning alone makes competition worse:** with busy loops alongside, a pinned thread has nowhere else to run, so the rare
+    worst waits reached 36 ms.
+  - **Waking rayon's threads** at the start of every `advance()` call takes 180-260 µs at 1920x1080.
+  - 14 threads were again faster than 16: 3% pinned, 14% not pinned.
+
+  Counter barriers, where waiters only read, like `hurdles`, weren't traced. The earlier comparison only measured whole steps:
+  they never got stuck and were the fastest, but nobody measured how quickly they let threads go, or how they behave with
+  competition.
 
   How it was done: `perf` from `/usr/lib/linux-tools-*/perf`, because the `perf` command is for another kernel, with
   `perf_event_paranoid` at 1. `perf report` puts samples in the innermost inlined function, which is mostly the standard library,
