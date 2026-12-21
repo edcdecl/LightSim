@@ -1,7 +1,7 @@
 # Proposal: a new core for the simulation
 
 This is a proposal for section 3 of `ROADMAP.md`, to be agreed on before any code is written.
-It's based on the measurements in `measurements.md`: aligned rows, the profile, the barrier traces, and why some bands take longer.
+It's based on the measurements in `docs/planning/notes/measurements.md`: aligned rows, the profile, the barrier traces, and why some bands take longer.
 Once it's built, what turned out to be right moves into the notes, and this file goes away.
 
 ## What the measurements say matters
@@ -170,5 +170,5 @@ After that, each as its own step, measured: the barrier that sleeps, pinning wit
   Locks seem enough here.
 - **Where a row's cells start:** this proposes index 16, so cells are aligned.
   Starting at 1, with the left edge cell at 0, would waste less, but then the cells aren't aligned, which the "aligned" measurement needed.
-- **The name `Cells`** for an array with a value for each cell, and whether "cell" or "pixel" is the right word inside the simulation. `simulation.md` now says cell for the grid and pixel for the picture.
+- **The name `Cells`** for an array with a value for each cell, and whether "cell" or "pixel" is the right word inside the simulation. `docs/planning/notes/simulation.md` now says cell for the grid and pixel for the picture.
 - **Whether to keep rayon** at all, if waking threads turns out to need threads of our own.

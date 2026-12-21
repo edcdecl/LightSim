@@ -84,7 +84,7 @@ It writes `out/s02/t00028.bmp`.
 
 ## Words for the grid
 
-These are for the redesign in section 3 of `ROADMAP.md`.
+These are for the redesign in section 3 of `docs/planning/ROADMAP.md`.
 Not all of them exist in the code yet.
 
 - **Picture**: what's drawn, `--size` pixels.

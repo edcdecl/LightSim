@@ -3,12 +3,12 @@
 ## 1. Speed at large sizes
 
 Pictures don't have to stay the same bit for bit, as long as they look about the same.
-See `NOTES.md`.
+See `docs/planning/notes/NOTES.md`.
 
 - [x] Temporal blocking: run several steps on a few rows at a time while they're still in the cache.
       This more than doubled the speed at 1920x1080, and made it over 5 times as fast at 3840x2160
 - [x] Try ways to store `mass` in less memory than a float for each pixel.
-      The results are in `measurements.md`, and the palette won
+      The results are in `docs/planning/notes/measurements.md`, and the palette won
 - [x] Palette: up to 8 masses for each row, and a byte per pixel that says which one it has.
       AVX2 only, through `fearless_simd`.
       Rows with more masses, and CPUs without AVX2, keep the array
@@ -84,11 +84,11 @@ What it should be:
 - **One layout for everything with a value for each pixel**, also the accumulated light, instead of `grid_rows()`, `assigned_rows()` and their arithmetic
 - **Each band's work in a pass fits into its share of the cache**, about 4 MB of L3 per core on a 5950X.
   Now a band at 1920x1080 is about 6 MB, so every pass reads it from memory again.
-  See the profile in `measurements.md`
+  See the profile in `docs/planning/notes/measurements.md`
 
 Steps:
 
-- [x] Write down the words and what each part is for in `simulation.md`: picture, grid, edge cells, copies, stride
+- [x] Write down the words and what each part is for in `docs/planning/notes/simulation.md`: picture, grid, edge cells, copies, stride
 - [x] Measure aligned rows in a copy first: the same simulation with a stride rounded up, against now.
       That decides whether alignment is only simpler or also faster.
       It's both: 6-12% faster with one thread, and the same or faster with 16
@@ -106,7 +106,7 @@ Steps:
       With 14 threads, 1920x1080 is already 10% faster than with 16
 - [x] Find out why some bands take longer.
       It's not their work: threads that aren't pinned are moved and preempted, drawing makes threads lose their cache, and the first and last band have less to do.
-      See `measurements.md`
+      See `docs/planning/notes/measurements.md`
 - [ ] Draw each band on its own thread, instead of whichever is free.
       That took 3-14% less time when pinned
 - [ ] Size bands by their cost, about `rows + pass_steps / 2` for each neighbor: the first and last band get about `pass_steps / 2` more rows, and leftover rows are spread out instead of making the last band shorter
@@ -217,7 +217,7 @@ light-sim | imgtee out/{:05}.png frames.tar '|ffplay -'
 ## Notes
 
 How everything works, how to check and measure changes, and what was learned along the way is in the notes.
-`NOTES.md` lists the other files.
+`docs/planning/notes/NOTES.md` lists the other files.
 
 **Dependencies that aren't used yet:** `image`.
 It should only get the formats that are needed.
