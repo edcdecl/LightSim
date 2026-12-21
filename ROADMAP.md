@@ -19,8 +19,6 @@ Pictures don't have to stay the same bit for bit, as long as they look about the
 Changes that only move code around, so the pictures must stay the same bit for bit. Check each with the checksums, and the ones
 that touch the order with identical pictures from `--dump-schedule` too.
 
-- [ ] Move `GridWidth` from `band.rs` to `simulation/mod.rs`. It's about the whole grid, and `band.rs` and `waves.rs` then
-      don't depend on each other for it
 - [ ] Move `LightColumns` from `band.rs` to `waves.rs`. Only `Band` builds it and only `Channel` reads it, and then `waves.rs`
       doesn't import anything from `band.rs`
 - [x] Write `PassScheduler` as plain loops that call a closure for each action, instead of a hand-written `Iterator` that keeps
@@ -48,7 +46,48 @@ between. Giving the same scene again is up to the user, and the README has to sa
 - [x] Test that a resumed run matches an uninterrupted one, with different numbers of threads
 - [x] README. Compressing with `zstd` isn't in it, because it only made a file 9% smaller
 
-## 3. `--edge`
+## 3. What a grid is
+
+The grid is only the picture now, and several jobs are mixed into how it's stored. The padding of a band holds copies of its
+neighbors' rows, but at the top and bottom of the grid it's also the edge, because it's never written and stays 0. At the sides,
+the edge comes from rows lying next to each other in memory, and `reflect` computes the first and last pixel of each row again.
+The accumulated light is stored without padding, so it has its own row numbers. The order of a pass has to know which padding is
+an edge. Each of these leaks into code that should only be about one thing, and `wrap` and `bye` would make it worse.
+
+What the grid has to support: three colors, maybe more wavelengths later, per-pixel materials, all four edges on both axes,
+several steps per pass on many threads, saving the whole grid, maybe other sizes when resuming, and a GPU version with the same
+layout if possible.
+
+What it should be:
+
+- **The picture** is what's drawn. **The grid** is what's simulated: the picture, and maybe an absorbing layer around it for
+  `bye`
+- **Edge cells**, one all around the grid, are the only place where `--edge` does anything. They're filled right before they're
+  read: `reflect` keeps them at 0, `wrap` copies from the opposite side, and `classic` from the rows next to it
+- **Copies of neighbors** are only kept between bands that are really neighbors, which the `Schedule` decides. With `wrap`, the
+  first and last band are neighbors too
+- **Every row starts at an aligned address**, and is rounded up to whole AVX2 registers, like `rowBytes` in image libraries. That
+  wastes 2-3% of the memory at 1920x1080. Loops can run over whole registers, so the scalar ends of the loops and
+  `RowMass::accelerate_pixel()` go away. Rows whose length is a multiple of 4 KB can compete for the same places in the cache,
+  so the stride should avoid that
+- **One layout for everything with a value for each pixel**, also the accumulated light, instead of `grid_rows()`,
+  `assigned_rows()` and their arithmetic
+
+Steps:
+
+- [ ] Write down the words and what each part is for in `NOTES.md`: picture, grid, edge cells, copies, stride
+- [ ] Measure aligned rows in a copy first: the same simulation with a stride rounded up, against now. That decides whether
+      alignment is only simpler or also faster
+- [ ] A type for the layout of a row, which replaces `GridWidth`: where the grid's cells start in a row, the stride, and the
+      edge cells. Everything with a value for each pixel uses it, also the accumulated light
+- [ ] Edge cells at the sides, filled by `--edge`. `accelerate_row()` no longer does the first and last pixel again, and
+      `RowMass::accelerate_pixel()` goes away
+- [ ] Edge rows at the top and bottom, separate from the copies of neighbors. The order of a pass no longer has to know whether a
+      band has neighbors
+- [ ] Measure every step, because rows start at other addresses and the hot loop changes. Small changes to it have cost 3-25%
+      before
+
+## 4. `--edge`
 
 Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
 long line. The C++ version does this too. It was hard to see until lights could be near the sides.
@@ -61,15 +100,12 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [x] README: remove the black strip from the double slit, and make both pictures with lights and objects again if they change
 - [x] Parse `--edge bye|wrap|classic|reflect`. `reflect` is the default until `bye` works, and the ones that
       don't work yet are errors
-- [ ] An extra pixel at each end of every row of heights. The edge setting only decides what goes in there, just before a row
-      is accelerated, so `accelerate_row()` no longer does the first and last pixel again, and `RowMass::accelerate_pixel()` can
-      go. `RowHeights` gets a constructor at the same time. Measure it, because rows no longer start at aligned addresses
-- [ ] `wrap`: light comes back on the opposite edge, in the same row or column. The first and last band become neighbors,
-      which only `Schedule` has to decide, since `advance_band()` reads the neighbors from each `BandAssignment`
+- [ ] `wrap`: light comes back on the opposite edge, in the same row or column. At the sides, that's done by the edge cells from
+      section 3. At the top and bottom, the first and last band become neighbors, which only `Schedule` has to decide
 - [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
 - [ ] Make `bye` the default, with new pictures and checksums
 
-## 4. GPU version
+## 5. GPU version
 
 - [ ] Simulate and draw with `wgpu`, behind the same `advance()` and `render()`
 - [ ] Option to choose between CPU and GPU
