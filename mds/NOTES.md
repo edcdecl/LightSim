@@ -188,6 +188,29 @@ These cases have found mistakes, or would have:
 **To find out if a test is any good**, break a copy of the code on purpose and see if the test fails. That was done for the
 reference test (glass mass 0.751 instead of 0.75) and for the order of a pass.
 
+**Keep the old binary before a change.** Copy `light-sim` from the release build first, and compare the output of both on a few
+command lines: several lights, objects of different shapes and materials, uneven batches like `--batch 5` and `--batch 33` with
+the light turning off in the middle of a pass. That covers much more than the two checksums, and takes seconds.
+
+**Compare against the last commit exactly** with `git archive HEAD | tar -x -C <folder>`, which gives a clean copy to build and
+measure, whatever is uncommitted.
+
+**For changes to scheduling**, compare the pictures from `--dump-schedule` byte for byte, before and after, at a few sizes,
+numbers of threads and batches, also 1x1 and something like `--size 7x40 --threads 5 --batch 33`. If they're identical, every
+decision about bands, passes and the order is the same.
+
+**When replacing code that's hard to get right**, keep the old one next to it under `#[cfg(test)]` for a while, with a test that
+compares both over every case, and delete it only after that passes. That's how the old `PassScheduler` was replaced by the loops
+in `Pass::for_each_action`: over 2,000 configurations, with identical actions.
+
+**Test what the command line can't reach in a copy of the project.** To check that saving in the middle of a run and continuing
+changes nothing, a copy got environment variables that made it save after a number of frames, continue from the saved state, and
+write every frame. Its frames and its last saved state were then compared byte for byte with a run that resumed from the file.
+
+**Check the code for other CPUs** with `cargo check --lib --target aarch64-apple-darwin`, which compiles the library without the
+x86 parts. Code behind `#[cfg(target_arch = "x86_64")]` hides mistakes and warnings that only show up there. The target is
+installed on this computer.
+
 **For tests with threads**, run the test program itself 40 to 60 times in a loop. Use `recv_timeout` and threads that aren't
 scoped, so that a deadlock fails the test instead of hanging it.
 
@@ -492,6 +515,19 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 - Long lines of code are better than lines that are wrapped by hand. Only chains are split: each call that really changes the
   output, like `map()`, gets its own line, and `iter()` or `enumerate()` can stay on the line before.
 - Specific names are better than short ones, and long names are fine. A name should cover everything that's in the thing.
+- Ranges that are stored or passed are `std::range::Range`, which is `Copy`, so they're never cloned. Code like `a..b` still makes
+  the old type, so a stored range is built with `Range { start, end }`, and the new type has no `len()`, only `iter().len()`.
+  Loops like `for x in 0..n` stay as they are.
+- Modules that the library only partly exports are `pub(crate)`, so that only what it really exports gets `clippy::pedantic`'s
+  lints like `must_use`.
+- Long measurements and investigations can go to an agent, so the conversation doesn't fill up. Its prompt needs the measuring
+  rules from this file, the paths it can use, what's known so far, and what to find out. It works in the scratchpad only, and
+  nothing else is measured while it runs. Its report, and what came of it, goes into a file in `mds/`, like
+  `agent-20261220T194229-0600-profiling.md`.
+- Several changes often go into one commit after a review: small commits are made, a starting point is tagged, like
+  `review-base`, and `git reset --soft review-base` shows the whole series as one diff, which can then be committed as one.
+  Commit messages are only needed when asked for, not while a review is going on. They describe what becomes possible, like
+  "Make saving and continuing the simulation possible".
 - Newtypes for things with a meaning, and errors with `thiserror`, never strings.
 - `Arc` is `triomphe`'s, mutexes that can wait are `parking_lot`'s. Handles are called `...Ref`, and so are their variables.
 - If a method doesn't use `self`, it's an associated function. Trait bounds also go on the struct.
