@@ -13,6 +13,9 @@ struct Moment {
 pub struct Status {
     interval: Duration,
 
+    /// The number of the first frame of this run, which is more than 0 after continuing a saved simulation.
+    first_frame: u64,
+
     /// What the last line was about.
     written: Option<Moment>,
 
@@ -20,9 +23,10 @@ pub struct Status {
     skipped: Option<Moment>,
 }
 impl Status {
-    pub fn new(interval: Duration) -> Self {
+    pub fn new(interval: Duration, first_frame: u64) -> Self {
         Self {
             interval,
+            first_frame,
             written: None,
             skipped: None,
         }
@@ -53,7 +57,7 @@ impl Status {
         // the first line counts every frame since the start of the program
         let (frames, time) = match self.written {
             Some(written) => (now.frame - written.frame, now.time.saturating_sub(written.time)),
-            None => (now.frame + 1, now.time),
+            None => (now.frame - self.first_frame + 1, now.time),
         };
 
         #[expect(clippy::cast_precision_loss, reason = "it's rounded to a whole number anyway")]
@@ -76,9 +80,14 @@ mod tests {
 
     /// Every line for frames that were drawn at these times, in milliseconds.
     fn lines(interval: u64, times: &[u64]) -> Vec<String> {
-        let mut status = Status::new(Duration::from_millis(interval));
+        lines_from(0, interval, times)
+    }
 
-        let mut lines: Vec<_> = (0..)
+    /// Like `lines`, but for a run whose frames start at this number.
+    fn lines_from(first_frame: u64, interval: u64, times: &[u64]) -> Vec<String> {
+        let mut status = Status::new(Duration::from_millis(interval), first_frame);
+
+        let mut lines: Vec<_> = (first_frame..)
             .zip(times)
             .filter_map(|(frame, &time)| status.update(frame, Duration::from_millis(time)))
             .collect();
@@ -99,6 +108,19 @@ mod tests {
                 "frame=5 fps=3 time=1100\n",
                 // the last frame, even though it's too early
                 "frame=6 fps=10 time=1200\n",
+            ]
+        );
+    }
+
+    /// After continuing a saved simulation, only the frames of this run count for the speed.
+    #[test]
+    fn continued_runs_count_their_own_frames() {
+        assert_eq!(
+            lines_from(1000, 500, &[20, 270, 520]),
+            [
+                "frame=1000 fps=50 time=20\n",
+                // 2 frames in 500 ms
+                "frame=1002 fps=4 time=520\n",
             ]
         );
     }

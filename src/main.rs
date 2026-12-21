@@ -49,8 +49,9 @@ fn print(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
 }
 
-/// Draws and writes every frame. Fails if an output can't be opened, and otherwise returns what went wrong later.
-fn run(args: &Args, scene: &Scene, start: Instant) -> Result<Vec<Error>, Error> {
+/// Draws and writes every frame, numbered from `first_frame`. Fails if an output can't be opened, and otherwise returns what
+/// went wrong later.
+fn run(args: &Args, scene: &Scene, first_frame: u64, start: Instant) -> Result<Vec<Error>, Error> {
     let frame_pool = FramePool::new(FRAME_BUFFERS, args.size);
 
     // before creating the simulation, so that mistakes are reported right away
@@ -64,9 +65,11 @@ fn run(args: &Args, scene: &Scene, start: Instant) -> Result<Vec<Error>, Error> 
         None => Simulation::new(scene, args.as_settings()),
     };
 
-    let mut status = args.status.map(Status::new);
+    let mut status = args.status.map(|interval| Status::new(interval, first_frame));
 
-    for index in 0..args.frames.map_or(u64::MAX, NonZeroU64::get) {
+    let end = first_frame.saturating_add(args.frames.map_or(u64::MAX, NonZeroU64::get));
+
+    for index in first_frame..end {
         // this fails after Ctrl-C, or if an output ended early
         let Ok(mut frame) = frame_pool.take() else {
             break;
@@ -130,7 +133,7 @@ fn main() -> ExitCode {
         };
     }
 
-    let errors = run(&args, &scene, start).unwrap_or_else(|error| vec![error]);
+    let errors = run(&args, &scene, 0, start).unwrap_or_else(|error| vec![error]);
 
     for error in &errors {
         let prefix = if is_closed(error) { "" } else { "error: " };
