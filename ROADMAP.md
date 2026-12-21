@@ -48,6 +48,8 @@ between. Giving the same scene again is up to the user, and the README has to sa
 
 ## 3. What a grid is
 
+The proposal for how to build it, with the order of the rewrite, is in `DESIGN.md`.
+
 The grid is only the picture now, and several jobs are mixed into how it's stored. The padding of a band holds copies of its
 neighbors' rows, but at the top and bottom of the grid it's also the edge, because it's never written and stays 0. At the sides,
 the edge comes from rows lying next to each other in memory, and `reflect` computes the first and last pixel of each row again.
