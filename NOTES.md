@@ -136,6 +136,10 @@ main loop ──> FrameRef ──> encoder threads ──> ImageRef, in order �
   braces don't count.
 - Options that take a value after `=` only, like `--status`, can't swallow the next option.
 - Missing folders are an error, and existing files are replaced.
+- `--sim-save` writes to a temporary file next to the target and renames it, so a crash can't destroy the file that a run
+  continued from. A second Ctrl-C quits without saving.
+- A saved file starts with `lightsim` and a version. Files of other versions are an error, so change the version whenever
+  the format changes.
 
 ## Checking changes
 
@@ -174,6 +178,12 @@ scoped, so that a deadlock fails the test instead of hanging it.
 **For pipes and signals**, a short Python script works best: start the program, read `--status=0` lines from stderr until a
 certain frame, then send the signal or close the pipe. That needs no guessing with `sleep`. Cases worth trying: nobody reads, the
 reader leaves early, `/dev/full`, a missing folder, Ctrl-C once and twice, and stderr itself being closed.
+
+Don't use `timeout -s INT` for Ctrl-C. Without `--foreground`, it sends the signal to the program and then again to its process
+group, which counts as a second Ctrl-C, so the program quits without saving. Send it with `kill -INT` instead.
+
+**Saved simulations hardly compress:** `zstd` made a file at 800x800 only 9% smaller, from 23.0 to 20.9 MB. The waves are full of
+small differences that look like noise to a compressor.
 
 **To look at the schedule**, `--dump-schedule schedule.png` draws what each thread does in one frame and quits, with the
 same `--size`, `--threads` and `--batch` as a real run. Each step is a diagonal line of dots, two rows behind the one before it.

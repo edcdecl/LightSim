@@ -110,6 +110,16 @@ pub struct Args {
     /// for each other. Gray rows belong to the thread, blue ones are copies of its neighbors' rows
     #[arg(long, value_name = "FILE")]
     pub dump_schedule: Option<PathBuf>,
+
+    /// Save the simulation into this file when the run ends, also after Ctrl-C or when an output is closed, to continue it later
+    /// with --sim-resume. A second Ctrl-C quits without saving
+    #[arg(long, value_name = "FILE")]
+    pub sim_save: Option<PathBuf>,
+
+    /// Continue a simulation that was saved with --sim-save. Give the same options as before, because the scene isn't saved.
+    /// The size has to be the same, and frame numbers continue where it stopped. It can be saved to the same file again
+    #[arg(long, value_name = "FILE")]
+    pub sim_resume: Option<PathBuf>,
 }
 impl Args {
     pub fn as_settings(&self) -> Settings {

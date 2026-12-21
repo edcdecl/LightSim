@@ -119,6 +119,19 @@ light-sim --light 100/300/100/420 --object rectangle,x=92,y=360,width=12,height=
 
 Single points and slanted lines look best with a longer `--light-period`, because short waves are barely bigger than a pixel.
 
+### Saving and continuing
+
+`--sim-save` saves the simulation when the run ends, also after Ctrl-C or when an output is closed. `--sim-resume` continues
+it later, and the frame numbers continue where they stopped:
+
+```sh
+light-sim --frames 300 --sim-save run.sim -o out/{:05}.png
+light-sim --frames 300 --sim-resume run.sim --sim-save run.sim -o out/{:05}.png
+```
+
+The file only has the waves, not the scene, so give the same options again. The size has to be the same. A file is 36 bytes
+for each pixel, which is 75 MB at 1920x1080.
+
 ### Tips
 
 - **Process each image as soon as it's finished**, with GNU tar. The command gets the image on stdin, and its name in

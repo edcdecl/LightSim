@@ -6,17 +6,19 @@ use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use light_sim::{Schedule, Scene, Simulation};
+use light_sim::{Schedule, Scene, Simulation, StateError};
 
 use self::args::Args;
 use self::output::frame::FramePool;
 use self::output::{Error, Writers};
+use self::snapshot::Snapshot;
 use self::status::Status;
 
 mod args;
 mod object_spec;
 mod output;
 mod schedule_image;
+mod snapshot;
 mod status;
 
 /// How many frames can be drawn, encoded or waiting to be written at once. More than this didn't help.
@@ -49,9 +51,17 @@ fn print(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
 }
 
-/// Draws and writes every frame, numbered from `first_frame`. Fails if an output can't be opened, and otherwise returns what
-/// went wrong later.
-fn run(args: &Args, scene: &Scene, first_frame: u64, start: Instant) -> Result<Vec<Error>, Error> {
+/// What's left after a run, for saving it.
+struct Finished {
+    simulation: Simulation,
+
+    /// The number of the frame after the last one that was drawn.
+    next_frame: u64,
+}
+
+/// Draws and writes every frame, continuing from `resumed` if it's there. Fails if an output can't be opened, and otherwise
+/// returns what went wrong later. The size of `resumed` has to be checked before.
+fn run(args: &Args, scene: &Scene, resumed: Option<&Snapshot>, start: Instant) -> Result<(Vec<Error>, Finished), Error> {
     let frame_pool = FramePool::new(FRAME_BUFFERS, args.size);
 
     // before creating the simulation, so that mistakes are reported right away
@@ -60,11 +70,23 @@ fn run(args: &Args, scene: &Scene, first_frame: u64, start: Instant) -> Result<V
     // after opening the outputs, because that can wait for the other end of a pipe, and there's nothing to finish yet
     handle_ctrl_c(frame_pool.clone());
 
-    let mut simulation = match args.threads {
-        Some(threads) => Simulation::with_threads(scene, threads, args.as_settings()),
-        None => Simulation::new(scene, args.as_settings()),
+    let threads = args.threads.unwrap_or_else(Simulation::default_threads);
+    let schedule = Schedule::new(args.size, threads);
+
+    let mut simulation = match resumed {
+        Some(snapshot) => {
+            let Ok(simulation) = Simulation::from_state(scene, schedule, args.as_settings(), &snapshot.state) else {
+                unreachable!("the size was checked before, and reading the file checks the rest");
+            };
+
+            simulation
+        }
+
+        None => Simulation::with_schedule(scene, schedule, args.as_settings()),
     };
 
+    let first_frame = resumed.map_or(0, |snapshot| snapshot.next_frame);
+    let mut next_frame = first_frame;
     let mut status = args.status.map(|interval| Status::new(interval, first_frame));
 
     let end = first_frame.saturating_add(args.frames.map_or(u64::MAX, NonZeroU64::get));
@@ -81,6 +103,7 @@ fn run(args: &Args, scene: &Scene, first_frame: u64, start: Instant) -> Result<V
         let frame_ref = frame.share(index, start.elapsed());
 
         writers.send(&frame_ref);
+        next_frame = index + 1;
 
         if let Some(status) = &mut status
             && let Some(line) = status.update(frame_ref.index, frame_ref.time)
@@ -95,7 +118,7 @@ fn run(args: &Args, scene: &Scene, first_frame: u64, start: Instant) -> Result<V
         print(&line);
     }
 
-    Ok(writers.finish())
+    Ok((writers.finish(), Finished { simulation, next_frame }))
 }
 
 fn is_closed(error: &Error) -> bool {
@@ -133,7 +156,31 @@ fn main() -> ExitCode {
         };
     }
 
-    let errors = run(&args, &scene, 0, start).unwrap_or_else(|error| vec![error]);
+    // before opening the outputs, so that mistakes are reported right away
+    let resumed = match &args.sim_resume {
+        Some(path) => match snapshot::read(path) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                print(&format!("error: {error}\n"));
+                return ExitCode::FAILURE;
+            }
+        },
+
+        None => None,
+    };
+
+    if let Some(snapshot) = &resumed
+        && snapshot.state.size != args.size
+    {
+        let error = StateError::DifferentSize { saved: snapshot.state.size, scene: args.size };
+        print(&format!("error: {error}\n"));
+        return ExitCode::FAILURE;
+    }
+
+    let (errors, finished) = match run(&args, &scene, resumed.as_ref(), start) {
+        Ok((errors, finished)) => (errors, Some(finished)),
+        Err(error) => (vec![error], None),
+    };
 
     for error in &errors {
         let prefix = if is_closed(error) { "" } else { "error: " };
@@ -141,7 +188,20 @@ fn main() -> ExitCode {
         print(&format!("{prefix}{error}\n"));
     }
 
-    exit_code(&errors, IS_INTERRUPTED.load(Ordering::Relaxed)).into()
+    let mut code = exit_code(&errors, IS_INTERRUPTED.load(Ordering::Relaxed));
+
+    if let Some(path) = &args.sim_save
+        && let Some(Finished { simulation, next_frame }) = finished
+    {
+        let snapshot = Snapshot { state: simulation.into_state(), next_frame };
+
+        if let Err(error) = snapshot::write(path, &snapshot) {
+            print(&format!("error: {error}\n"));
+            code = 1;
+        }
+    }
+
+    code.into()
 }
 
 #[cfg(test)]
