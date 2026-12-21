@@ -2,7 +2,7 @@
 
 *Opinion explaining the decision recorded in `DESIGN.md`*
 
-This document departs, by permission, from the convention of one sentence per line that governs the other documents of this project. It is meant to be read rather than diffed, and its arguments run across sentences in a way that is easier to follow as continuous paragraphs.
+This document departs, by permission, from the convention of one sentence per line that governs the other documents of this project. It is meant to be read rather than diffed, and its arguments run across sentences in a way that is easier to follow as continuous paragraphs. The decision it explains prepares version 3 of the program: the tag `v2` marks the code as it stood before the redesign, and `v3` is to be tagged once the new core has replaced the old one.
 
 ## Syllabus
 
