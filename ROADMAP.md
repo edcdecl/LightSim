@@ -33,15 +33,19 @@ Two flags that do what they sound like, at the start and the end of the program.
 
 The file only has the waves, not the scene. To continue, run the same command again with `--sim-resume`. That way, there's no
 need to save objects and settings, or to decide whether the file or the command line wins, and anything can be changed in
-between.
+between. Giving the same scene again is up to the user, and the README has to say so.
 
+- [x] In the library: `Simulation::into_state` ends a simulation and returns a `SimulationState` for the whole grid, and
+      `Simulation::from_state` continues from one, with any schedule. The padding isn't saved, because it's copied from the
+      neighbors before every pass anyway
 - [ ] `--sim-save FILE` saves at the end of the run, also after the first Ctrl-C or when an output is closed
-- [ ] `--sim-resume FILE` continues from there. A different size is an error
+- [ ] `--sim-resume FILE` continues from there. A different size is an error for now. Allowing it is under "Maybe later"
 - [ ] The file has a version, the size, the number of steps and frames, and the height, velocity and accumulated light of the whole
       grid as 32-bit floats. Nothing about bands or threads, so the CPU and the GPU can read each other's files
 - [ ] Frame numbers continue, so that a resumed run doesn't overwrite its first images
-- [ ] Write to `FILE.tmp` and rename it, so that a crash can't destroy the file that was resumed from
-- [ ] Test that a resumed run matches an uninterrupted one, with different numbers of threads
+- [ ] Write to a temporary file from `tempfile` in the same folder, and rename it, so that a crash can't destroy the file that was
+      resumed from. Give it normal permissions, because `tempfile` makes files that only the user can read
+- [x] Test that a resumed run matches an uninterrupted one, with different numbers of threads
 - [ ] README, including compressing the file with `zstd`
 
 ## 3. `--edge`
@@ -116,8 +120,8 @@ light-sim | imgtee out/{:05}.png frames.tar '|ffplay -'
 
 How everything works, how to check and measure changes, and what was learned along the way is in `NOTES.md`.
 
-**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `bytemuck` is for saving, and
-`tempfile` can go. `image` should only get the formats that are needed.
+**Dependencies that aren't used yet:** `image`, `bytemuck` and `tempfile`. `bytemuck` and `tempfile` are for saving. `image`
+should only get the formats that are needed.
 
 ## Decided against
 

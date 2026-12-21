@@ -5,6 +5,7 @@ use std::range::Range;
 use super::band::{GridWidth, LightColumns};
 use super::mass::{RowHeights, RowMass};
 use super::schedule::{Action, BandAssignment, Pass};
+use super::state::ChannelState;
 use super::settings::Edge;
 
 /// How high the waves are at each pixel, and how fast that's changing.
@@ -55,6 +56,32 @@ impl Channel {
             remaining_speed,
             accumulated_light: vec![0.0; width.get() * assignment.grid_rows().iter().len()].into(),
         }
+    }
+
+    /// Copies the band's assigned rows into the state, which is for the whole grid.
+    pub fn save(&self, assignment: &BandAssignment, state: &mut ChannelState) {
+        let width = self.waves.width;
+        let band = width.indices_of_rows(assignment.assigned_rows());
+        let grid = width.indices_of_rows(assignment.grid_rows());
+
+        // `band` is where the band's assigned rows are in its arrays, which start with the padding above, and `grid` is where
+        // the same rows are in the state's arrays, which cover the whole grid. The accumulated light has no padding, so all of
+        // it is copied.
+        state.heights[grid].copy_from_slice(&self.waves.height[band]);
+        state.velocities[grid].copy_from_slice(&self.waves.velocity[band]);
+        state.light[grid].copy_from_slice(&self.accumulated_light);
+    }
+
+    /// Copies the band's assigned rows from the state, which is for the whole grid. The padding is updated before the next pass
+    /// anyway.
+    pub fn load(&mut self, assignment: &BandAssignment, state: &ChannelState) {
+        let width = self.waves.width;
+        let band = width.indices_of_rows(assignment.assigned_rows());
+        let grid = width.indices_of_rows(assignment.grid_rows());
+
+        self.waves.height[band].copy_from_slice(&state.heights[grid]);
+        self.waves.velocity[band].copy_from_slice(&state.velocities[grid]);
+        self.accumulated_light.copy_from_slice(&state.light[grid]);
     }
 
     /// Runs a pass. `light_heights` has one for each step, which is `None` once the light is off. `lights` has the columns that

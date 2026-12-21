@@ -5,6 +5,7 @@ use std::range::Range;
 
 use super::scene::Scene;
 use super::schedule::{BandAssignment, Pass};
+use super::state::SimulationState;
 use super::settings::Edge;
 use super::waves::{Channel, Waves};
 
@@ -132,6 +133,20 @@ impl Band {
             tint,
             channels,
             lights,
+        }
+    }
+
+    /// Copies the band's assigned rows into the state, which is for the whole grid.
+    pub fn save(&self, state: &mut SimulationState) {
+        for (channel, channel_state) in self.channels.iter().zip(&mut state.channels) {
+            channel.save(&self.assignment, channel_state);
+        }
+    }
+
+    /// Copies the band's assigned rows from the state, which is for the whole grid.
+    pub fn load(&mut self, state: &SimulationState) {
+        for (channel, channel_state) in self.channels.iter_mut().zip(&state.channels) {
+            channel.load(&self.assignment, channel_state);
         }
     }
 

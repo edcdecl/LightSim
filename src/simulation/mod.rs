@@ -12,6 +12,7 @@ use self::band::{Band, Edges};
 use self::scene::Scene;
 use self::schedule::{MAX_PASS_STEPS, Schedule};
 use self::settings::Settings;
+use self::state::{SimulationState, StateError};
 
 mod band;
 mod draw;
@@ -21,6 +22,7 @@ pub mod object;
 pub mod scene;
 pub(crate) mod schedule;
 pub mod settings;
+pub(crate) mod state;
 mod waves;
 
 const LIGHT_AMPLITUDE: f32 = 12.0;
@@ -110,6 +112,45 @@ impl Simulation {
             pool,
             steps: 0,
         }
+    }
+
+    /// Continues a simulation from a state that [`Simulation::into_state`] returned, with a schedule that was chosen in
+    /// advance. The schedule can be for a different number of threads than before.
+    ///
+    /// The scene isn't part of the state, so it's up to the caller to give the same one as before.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the state is for a different size than the scene, or doesn't have one value for each pixel.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`Simulation::with_schedule`].
+    pub fn from_state(scene: &Scene, schedule: Schedule, settings: Settings, state: &SimulationState) -> Result<Self, StateError> {
+        state.check(scene.size())?;
+
+        let mut simulation = Self::with_schedule(scene, schedule, settings);
+
+        for band in &mut simulation.bands {
+            band.get_mut().load(state);
+        }
+
+        simulation.steps = state.steps;
+
+        Ok(simulation)
+    }
+
+    /// Ends the simulation, and returns everything that's needed to continue it with [`Simulation::from_state`].
+    #[must_use]
+    pub fn into_state(self) -> SimulationState {
+        let mut state = SimulationState::empty(self.schedule.size());
+        state.steps = self.steps;
+
+        for band in &self.bands {
+            band.lock().save(&mut state);
+        }
+
+        state
     }
 
     /// Width of the grid in pixels.
@@ -461,6 +502,90 @@ mod tests {
         for threads in [2, 3, 7, 16] {
             assert!(draw_scene(&scene, threads, 200) == expected, "{threads} threads");
         }
+    }
+
+    /// A scene with glass and something that absorbs light, and lights that cross several bands.
+    fn busy_scene() -> Scene {
+        let objects = [
+            wall([0.1, 0.0, 1.0]),
+            Object {
+                shape: Shape::circle(Point { x: 50.0, y: 75.0 }, 20.0),
+                material: Material::GLASS,
+            },
+        ];
+
+        let light = Light {
+            from: Point { x: 70.0, y: 5.0 },
+            to: Point { x: 95.0, y: 90.0 },
+        };
+
+        Scene::new(Size::from_u32(SIDE, SIDE), &objects, &[Light::default_for(Size::from_u32(SIDE, SIDE)), light]).unwrap()
+    }
+
+    fn render(simulation: &Simulation) -> Vec<u8> {
+        let mut pixels = vec![0; simulation.width() * simulation.height() * 3];
+        simulation.render(&mut pixels);
+        pixels
+    }
+
+    /// The light turns off in the middle of the second part, and passes don't line up with where it was split.
+    #[test]
+    fn resumed_run_matches_an_uninterrupted_one() {
+        let scene = busy_scene();
+        let settings = Settings { light_steps: 160, ..SETTINGS };
+        let threads = |threads: usize| NonZeroUsize::new(threads).unwrap();
+
+        let mut uninterrupted = Simulation::with_threads(&scene, threads(3), settings);
+        uninterrupted.advance(130);
+        uninterrupted.advance(77);
+        let expected = render(&uninterrupted);
+
+        for (before, after) in [(1, 3), (3, 1), (7, 2), (16, 16), (2, 13)] {
+            let mut first = Simulation::with_threads(&scene, threads(before), settings);
+            first.advance(130);
+            let picture_when_saved = render(&first);
+
+            let state = first.into_state();
+            let schedule = Schedule::new(scene.size(), threads(after));
+            let mut resumed = Simulation::from_state(&scene, schedule, settings, &state).unwrap();
+
+            assert_eq!(resumed.steps(), 130);
+            assert!(render(&resumed) == picture_when_saved, "{before} then {after} threads, before continuing");
+
+            resumed.advance(77);
+            assert!(render(&resumed) == expected, "{before} then {after} threads");
+        }
+    }
+
+    #[test]
+    fn state_comes_back_unchanged() {
+        let scene = busy_scene();
+        let mut simulation = Simulation::with_threads(&scene, NonZeroUsize::new(3).unwrap(), SETTINGS);
+        simulation.advance(90);
+
+        let state = simulation.into_state();
+
+        for threads in [1, 4, 9] {
+            let schedule = Schedule::new(scene.size(), NonZeroUsize::new(threads).unwrap());
+            let again = Simulation::from_state(&scene, schedule, SETTINGS, &state).unwrap().into_state();
+
+            assert!(again == state, "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn state_of_another_size_is_an_error() {
+        let scene = busy_scene();
+        let state = SimulationState::empty(Size::from_u32(SIDE, SIDE + 1));
+        let schedule = Schedule::new(scene.size(), NonZeroUsize::MIN);
+
+        let error = Simulation::from_state(&scene, schedule, SETTINGS, &state).err();
+        assert_eq!(error, Some(StateError::DifferentSize { saved: state.size, scene: scene.size() }));
+
+        let mut short = SimulationState::empty(scene.size());
+        short.channels[2].light = vec![0.0; 7].into();
+        let schedule = Schedule::new(scene.size(), NonZeroUsize::MIN);
+        assert_eq!(Simulation::from_state(&scene, schedule, SETTINGS, &short).err(), Some(StateError::WrongLength));
     }
 
     #[test]
