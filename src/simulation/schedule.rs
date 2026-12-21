@@ -42,7 +42,7 @@ impl Pass {
 
         // the row of the first step. The other steps are behind it
         let first_front = assignment.with_margin(steps).start;
-        let last_front = assignment.own().end + 2 * (steps - 1);
+        let last_front = assignment.assigned_rows().end + 2 * (steps - 1);
 
         for front in first_front..=last_front {
             for step in 0..steps {
@@ -70,7 +70,7 @@ impl Pass {
 ///
 /// ```text
 ///   padding above   copies of the last rows of the band above
-/// ┌ own rows        the band itself. Its first and last rows are shared with the bands above and below
+/// ┌ assigned rows   the band itself. Its first and last rows are shared with the bands above and below
 /// └
 ///   padding below   copies of the first rows of the band below
 /// ```
@@ -120,9 +120,10 @@ impl BandAssignment {
         self.grid_rows.iter().len() + 2 * self.padding
     }
 
-    /// The band's own rows.
+    /// The rows assigned to the band, numbered from the first row of its padding above. [`BandAssignment::grid_rows`]
+    /// has the same rows, numbered in the whole grid.
     #[must_use]
-    pub fn own(&self) -> Range<usize> {
+    pub fn assigned_rows(&self) -> Range<usize> {
         Range { start: self.padding, end: self.padding + self.grid_rows.iter().len() }
     }
 
@@ -133,13 +134,13 @@ impl BandAssignment {
 
     #[must_use]
     pub fn padding_below(&self) -> Range<usize> {
-        Range { start: self.own().end, end: self.total() }
+        Range { start: self.assigned_rows().end, end: self.total() }
     }
 
     /// The rows that the band above needs copies of.
     #[must_use]
     pub fn first_shared(&self) -> Range<usize> {
-        let start = self.own().start;
+        let start = self.assigned_rows().start;
 
         Range { start, end: start + self.padding }
     }
@@ -147,7 +148,7 @@ impl BandAssignment {
     /// The rows that the band below needs copies of.
     #[must_use]
     pub fn last_shared(&self) -> Range<usize> {
-        let end = self.own().end;
+        let end = self.assigned_rows().end;
 
         Range { start: end - self.padding, end }
     }
@@ -155,12 +156,12 @@ impl BandAssignment {
     /// The band and this many rows around it, without the ones that are outside of the grid.
     #[must_use]
     pub fn with_margin(&self, margin: usize) -> Range<usize> {
-        let own = self.own();
+        let assigned = self.assigned_rows();
 
         let above = if self.band_above.is_some() { margin } else { 0 };
         let below = if self.band_below.is_some() { margin } else { 0 };
 
-        Range { start: own.start - above, end: own.end + below }
+        Range { start: assigned.start - above, end: assigned.end + below }
     }
 }
 
@@ -322,7 +323,7 @@ mod tests {
             }
         });
 
-        for row in assignment.own() {
+        for row in assignment.assigned_rows() {
             assert_eq!((moved[row], accelerated[row]), (steps, steps), "row {row} isn't finished");
         }
     }

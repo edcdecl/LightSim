@@ -71,7 +71,7 @@ fearless_simd::kernel!(
         let right = &heights.right[..width];
         let upper = &heights.upper[..width];
         let lower = &heights.lower[..width];
-        let own = &heights.own[..width];
+        let center = &heights.center[..width];
 
         let masses: __m256 = palette.masses.into();
         let quarter = _mm256_set1_ps(0.25);
@@ -85,9 +85,9 @@ fearless_simd::kernel!(
             .zip(right.as_chunks::<8>().0)
             .zip(upper.as_chunks::<8>().0)
             .zip(lower.as_chunks::<8>().0)
-            .zip(own.as_chunks::<8>().0);
+            .zip(center.as_chunks::<8>().0);
 
-        for ((((((velocity_block, indices), left), right), upper), lower), own) in blocks {
+        for ((((((velocity_block, indices), left), right), upper), lower), center) in blocks {
             let indices = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(i64::from_le_bytes(*indices)));
             let mass = _mm256_permutevar8x32_ps(masses, indices);
 
@@ -95,11 +95,11 @@ fearless_simd::kernel!(
             let right: __m256 = f32x8::from_slice(simd, right).into();
             let upper: __m256 = f32x8::from_slice(simd, upper).into();
             let lower: __m256 = f32x8::from_slice(simd, lower).into();
-            let own: __m256 = f32x8::from_slice(simd, own).into();
+            let center: __m256 = f32x8::from_slice(simd, center).into();
             let velocity: __m256 = f32x8::from_slice(simd, velocity_block).into();
 
             let sum = _mm256_add_ps(_mm256_add_ps(_mm256_add_ps(left, right), upper), lower);
-            let pull = _mm256_sub_ps(_mm256_mul_ps(sum, quarter), own);
+            let pull = _mm256_sub_ps(_mm256_mul_ps(sum, quarter), center);
             let velocity = _mm256_add_ps(velocity, _mm256_mul_ps(pull, mass));
 
             let velocity: f32x8<_> = velocity.simd_into(simd);
@@ -108,7 +108,7 @@ fearless_simd::kernel!(
 
         // whatever doesn't fill a register
         for (i, velocity) in (last_start..width).zip(last_velocities) {
-            *velocity = accelerated(*velocity, palette.get(i), own[i], [left[i], right[i], upper[i], lower[i]]);
+            *velocity = accelerated(*velocity, palette.get(i), center[i], [left[i], right[i], upper[i], lower[i]]);
         }
     }
 );
@@ -143,14 +143,14 @@ mod tests {
                         .collect()
                 };
 
-                let [left, right, upper, lower, own] = [1, 2, 3, 4, 5].map(waves);
+                let [left, right, upper, lower, center] = [1, 2, 3, 4, 5].map(waves);
 
                 let heights = RowHeights {
                     left: &left,
                     right: &right,
                     upper: &upper,
                     lower: &lower,
-                    own: &own,
+                    center: &center,
                 };
 
                 let mut actual = waves(6);

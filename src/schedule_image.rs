@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use light_sim::{Action, BandAssignment, Pass, Schedule};
 
-/// Rows that belong to a band.
-const OWN: [u8; 3] = [48, 48, 48];
+/// Rows assigned to a band.
+const ASSIGNED: [u8; 3] = [48, 48, 48];
 
 /// Copies of the neighbors' rows.
 const COPY: [u8; 3] = [24, 32, 80];
@@ -89,14 +89,14 @@ fn draw(bands: &[BandActions], steps: u32) -> (u32, u32, Vec<u8>) {
     for band in bands {
         let assignment = band.assignment;
         let rows = assignment.total();
-        let own = assignment.own();
+        let assigned = assignment.assigned_rows();
 
         for row in 0..rows {
             let is_copy = (assignment.padding_above().contains(&row) && assignment.band_above().is_some())
                 || (assignment.padding_below().contains(&row) && assignment.band_below().is_some());
 
-            let background = if own.contains(&row) {
-                OWN
+            let background = if assigned.contains(&row) {
+                ASSIGNED
             } else if is_copy {
                 COPY
             } else {
@@ -209,10 +209,10 @@ mod tests {
             let assignment = band.assignment;
 
             for (row, pixels) in rows[top..top + assignment.total()].iter().enumerate() {
-                let is_own = assignment.own().contains(&row);
+                let is_assigned = assignment.assigned_rows().contains(&row);
 
-                assert!(!is_own || !pixels.contains(&COPY), "own row {row} has the color of copies");
-                assert!(is_own || !pixels.contains(&OWN), "row {row} of the padding has the color of own rows");
+                assert!(!is_assigned || !pixels.contains(&COPY), "assigned row {row} has the color of copies");
+                assert!(is_assigned || !pixels.contains(&ASSIGNED), "row {row} of the padding has the color of assigned rows");
             }
 
             top += assignment.total() + 1;

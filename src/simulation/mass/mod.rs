@@ -9,7 +9,7 @@ pub struct RowHeights<'a> {
     pub right: &'a [f32],
     pub upper: &'a [f32],
     pub lower: &'a [f32],
-    pub own: &'a [f32],
+    pub center: &'a [f32],
 }
 
 /// The new velocity of a pixel, which is pulled toward the average of its neighbors.
@@ -42,10 +42,10 @@ impl PixelsStorage {
         let right = &heights.right[..width];
         let upper = &heights.upper[..width];
         let lower = &heights.lower[..width];
-        let own = &heights.own[..width];
+        let center = &heights.center[..width];
 
         for i in 0..width {
-            velocity[i] = accelerated(velocity[i], masses[i], own[i], [left[i], right[i], upper[i], lower[i]]);
+            velocity[i] = accelerated(velocity[i], masses[i], center[i], [left[i], right[i], upper[i], lower[i]]);
         }
     }
 }

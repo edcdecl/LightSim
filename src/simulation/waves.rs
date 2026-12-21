@@ -80,8 +80,8 @@ impl Channel {
                     self.move_row(row);
 
                     // the light in copied rows is collected by the band that they belong to
-                    if assignment.own().contains(&row) {
-                        self.expose_row(row, assignment.own().start, exposure);
+                    if assignment.assigned_rows().contains(&row) {
+                        self.expose_row(row, assignment.assigned_rows().start, exposure);
                     }
                 }
 
@@ -138,7 +138,7 @@ impl Channel {
             right: &height[start + 1..][..width],
             upper: &height[start - width..][..width],
             lower: &height[start + width..][..width],
-            own: &height[start..][..width],
+            center: &height[start..][..width],
         };
 
         let last = width - 1;
@@ -151,7 +151,7 @@ impl Channel {
         if edge != Edge::Classic {
             let accelerated = |velocity: f32, i: usize, left: f32, right: f32| {
                 let neighbors = [left, right, heights.upper[i], heights.lower[i]];
-                mass.accelerate_pixel(i, velocity, heights.own[i], neighbors)
+                mass.accelerate_pixel(i, velocity, heights.center[i], neighbors)
             };
 
             let (right_of_first, left_of_last) = if last == 0 { (0.0, 0.0) } else { (heights.right[0], heights.left[last]) };

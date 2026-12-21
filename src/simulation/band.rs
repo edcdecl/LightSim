@@ -108,7 +108,7 @@ impl Band {
 
         let materials: Vec<_> = grid_pixels.iter().map(|&number| scene.materials[usize::from(number)]).collect();
 
-        let tint = materials[grid_width.indices_of_rows(assignment.own())].iter().map(|material| material.tint).collect();
+        let tint = materials[grid_width.indices_of_rows(assignment.assigned_rows())].iter().map(|material| material.tint).collect();
 
         let channels = array::from_fn(|color| {
             let mass: Vec<_> = materials.iter()
