@@ -1,238 +1,143 @@
-# In defense of the new core
+# In re the New Core of the Simulation
 
-This explains why `DESIGN.md` proposes what it proposes, the way a court explains a decision after it's made.
-It says what the decision rests on, what was weighed against it, what was rejected and why, and where earlier reasoning went wrong. `DESIGN.md` says what to build.
-This file says why, so that a later change can tell which reasons still hold.
+*Opinion explaining the decision recorded in `DESIGN.md`*
 
-The evidence is in `docs/planning/notes/measurements.md`, the three agent reports in `docs/planning/`, and the conversation that led to them.
+This document departs, by permission, from the convention of one sentence per line that governs the other documents of this project. It is meant to be read rather than diffed, and its arguments run across sentences in a way that is easier to follow as continuous paragraphs.
 
-## Summary of the decision
+## Syllabus
 
-The simulation's core is rebuilt from scratch, next to the old one, and compared with it bit for bit until it replaces it.
-Its central ideas:
+The question before us is whether the core of the simulation should continue to be improved one measured piece at a time, as it has been throughout its history, or whether it should be rebuilt around a different idea of what a grid is. We hold that it should be rebuilt, incrementally and alongside the existing core, and that the existing core should remain in place and serve as the standard of correctness until the new one reproduces its every picture bit for bit. The decision rests on three grounds. First, the central structure of the existing core, the padding of each band, performs three unrelated duties at once, and that confusion is the common source of the complexity that has accumulated around it. Second, the requirements that the existing design was built to satisfy have changed in ways that its structure cannot accommodate without growing worse. Third, a sequence of measurements, three of them conducted by agents working independently, has shown that the greatest costs of the existing core lie in places that its design never considered, and that the remedies for them depend on the same separation of duties.
 
-1. The grid is not the picture.
-   It's what's simulated, surrounded by edge cells, and it may be bigger than the picture.
-2. Every array with a value for each cell has one layout, `RowLayout`, with aligned rows and room for edge cells.
-3. `--edge` acts in exactly one place: the edge cells, filled right before they're read.
-4. Bands copy rows only from real neighbors, once, straight into their own copies, and `Edges` goes away.
-5. Threads draw their own bands, bands are sized by cost, and pinning comes later, only together with a barrier that sleeps.
-6. `Simulation` gets a builder, and its size is stored once.
+The opinion proceeds as follows. Part I recounts how the existing design came to be, and why each of its parts was sound when it was adopted. Part II describes the changes in requirements. Part III states the question. Part IV sets out the reasons for the holding, one element of the design at a time. Part V addresses the alternatives that were considered and rejected. Part VI answers the strongest objections. Part VII acknowledges the errors of reasoning that occurred along the way, so that they are not repeated. Part VIII identifies what this decision leaves open.
 
-The reasons, in short: the old design worked, but it grew out of requirements that have since changed, and its central structure, the padding, does three jobs at once.
-The measurements showed that the largest costs are not where the old design put its effort.
+## I. How the existing design came to be
 
-## How the old design came to be
+The Rust version of the simulation began as a port of an earlier program written in C++. That program treated the grid of pixels as one continuous line in memory, and its pictures became the first standard by which the Rust version was judged. A reference image drawn by the original program, kept as `tests/reference.png`, is still compared against the Rust version today, and the notes record that the two versions differ in only a few hundred bytes out of more than a hundred and fifty million, each by a single step of brightness.
 
-The Rust version started as a port of a C++ program, which treated the grid as one long line of pixels.
-Its first requirement was to draw the same pictures as the C++ version, which `tests/reference.png` still checks.
-Everything after that was built on top, one improvement at a time, and each was a good decision on its own:
+On that foundation, the core was improved step by step, and it is important to say at the outset that each of those steps was well reasoned and well measured. The grid was divided into horizontal bands, one for each thread, and each band was given its own memory, so that no thread ever writes memory that another thread reads at the same time and no `unsafe` code is needed. Each band was given padding: copies of the rows of its neighbors above and below, deep enough that it could run several steps of the simulation before the threads had to meet and exchange rows again. This technique, known as temporal blocking, more than doubled the speed at 1920x1080 and made it more than five times as fast at 3840x2160. To exchange rows, each band copied its edge rows into a shared structure called `Edges`, and its neighbors copied them out again; two sets of `Edges` were kept and used on alternating passes, so that a single barrier per pass sufficed and no band ever overwrote rows that a neighbor might still be reading.
 
-- **Bands with padding** let each thread own its memory, so there's no `unsafe`, and let it run several steps per pass before the threads meet, which more than doubled the speed at 1920x1080.
-- **Copying edge rows through `Edges`**, with two sets used on alternating passes, needed only one barrier per pass.
-- **The padding of the first and last band** was never written, so it stayed 0, and that made the top and bottom edges reflect without any code.
-- **The sides** got their edge from rows lying next to each other in memory, which is what the C++ version did, later named `classic`.
-  When `reflect` became the default, the first and last pixel of each row were computed again, because leaving them out of the loop was 3-11% slower.
-- **The palette** stored masses as a byte per pixel with an AVX2 lookup, which took 20-27% less time at 1920x1080.
-- **`Schedule`**, `BandAssignment` and `Pass::for_each_action` put the scheduling decisions in one place.
+The edges of the grid were handled with similar economy. The padding of the first and last band lay outside the grid and was never written, so it remained zero, and that zero made waves reflect at the top and bottom without any code devoted to it. At the left and right sides, the neighbors of the first and last pixel of each row were simply the adjacent cells in memory, which is to say the last pixel of the row above and the first pixel of the row below. That was the behavior of the original program, later preserved as the `classic` edge. When it was discovered that this behavior made waves leak from one side of the picture to the other, a `reflect` edge was introduced and made the default, and the first and last pixel of each row were computed a second time after the main loop, with a zero neighbor in place of the adjacent cell. Leaving those two pixels out of the main loop instead had been measured to be three to eleven percent slower, so the second pass was the faster choice.
 
-Each step was measured, and each was kept because it was faster or simpler.
-None of them was wrong at the time.
+Later improvements followed the same pattern. The mass of each pixel came to be stored as a small palette of up to eight values per row, with a single byte per pixel selecting among them and an AVX2 instruction looking up eight pixels at a time, which reduced the time of a step at 1920x1080 by twenty to twenty-seven percent. The number of steps per pass came to be chosen by the number of pixels in each band rather than the number of rows, which made some sizes as much as forty-six percent faster. The decisions about which thread simulates which rows, and in what order, were gathered into a single `Schedule`, and the order of rows within a pass was rewritten as plain loops that could be compared against the old implementation in over two thousand configurations before the old one was removed.
 
-## What changed
+Nothing in this history was a mistake when it was made. Each decision answered the requirements of its moment, and each was kept because a measurement showed that it was faster or simpler than the alternative. The difficulty that this opinion addresses is not that any single decision was wrong, but that the decisions accumulated around a structure whose duties were never separated, and that the requirements have since moved.
 
-Several requirements changed during this work, and together they make the old structure a poor foundation.
+## II. The changes in requirements
 
-**Pictures no longer have to be identical bit for bit.** This session had written into the roadmap that pictures must stay exactly the same, based on how the notes treated the checksums.
-That was never the owner's rule: the program is for watching waves, and pictures only have to look about the same.
-This doesn't change the new core, which still has to match the old one bit for bit while it replaces it, because that's the easiest complete check.
-But it frees later decisions, like 16-bit floats on the GPU, from a constraint they never had.
+Several requirements changed in the course of this work, and the case for the new core cannot be understood without them.
 
-**The edges have to do more.** `wrap` needs the first and last band to be neighbors, and `bye` needs an edge that absorbs.
-In the old design, an edge is not a thing in the code.
-It's the absence of writes to some padding, or the accident of how rows lie in memory.
-Neither can be told to wrap or absorb.
+The first concerns the pictures themselves. For a time, the roadmap stated that the pictures must remain exactly the same, bit for bit, through every change. That statement was written in this session, on the strength of how the notes treated the checksums that guard against accidental change, and it was not a rule the owner of the project had ever adopted. When the owner corrected it, the governing principle became that the program exists for watching waves move, that the pictures need only look about the same, and that rounding differently is acceptable where it makes something faster or simpler. This correction does not relieve the new core of the duty to match the old one exactly while it replaces it, because exact agreement remains the simplest complete proof that nothing was broken. But it does remove a constraint that would otherwise have weighed on later decisions, such as storing values in sixteen-bit floats on a graphics card, and it frees the design from treating the existing pictures as sacred rather than as a convenient standard.
 
-**Simulations are saved and continued.** Saving needs the state of the whole grid, without bands or threads.
-The old layout numbered rows three ways, `grid_rows()`, `assigned_rows()` and the light's own numbering in `expose_row()`, and saving had to translate between them.
-Resuming at a different size, which is planned, would make it worse.
+The second concerns the edges. The roadmap calls for a `wrap` edge, under which waves leaving one side of the grid return on the opposite side, and a `bye` edge, under which waves leave and do not return. In the existing core, an edge is not an object in the code at all. At the top and bottom it is the absence of writes to certain padding rows, and at the sides it is the incidental arrangement of rows in memory. Neither of these can be instructed to wrap or to absorb. A `wrap` edge at the top and bottom would require the first and last bands to become neighbors, which changes what their padding means, and a `bye` edge would require the edge to do something rather than nothing.
 
-**Other requirements in the roadmap:** a GPU version with the same layout if possible, more wavelengths than three, lights with their own timing, a stop when the picture is bright enough, and running well on Windows.
-None of them need the new core, but the old one would make each of them harder.
+The third concerns saving and resuming. The program can now save the state of a simulation and continue it later, and doing so requires the state of the whole grid, independent of how it was divided among threads. The existing layout numbered rows in three different ways: by their position in the grid, by their position within a band counted from its padding, and, for the accumulated light, which was stored without padding, by yet another count. Saving had to translate among these, and the roadmap contemplates resuming at a different size, which would compound the translation.
 
-**The interface may change.** The owner said everything about the program may change, including `Simulation`'s public interface.
-That removed the reason to keep four constructors that grow with every option.
+The fourth consists of requirements that do not demand a new core but would each be made harder by the old one: a version that runs on a graphics card and ideally shares its layout, more wavelengths of light than the present three colors, lights that turn on and off at their own times, a stop condition based on the brightness of the picture, and satisfactory behavior on Windows, whose scheduler treats spinning threads more harshly than Linux does.
 
-## The question
+The fifth concerns the public interface. The owner stated that everything about the program may change, including the interface that `Simulation` offers to the program built on top of it. That statement removed the principal reason to preserve four separate constructors, each of which would otherwise have had to grow with every new option.
 
-Is it better to keep improving the old core one piece at a time, as so far, or to rebuild it around a structure that separates what the padding mixes?
+## III. The question presented
 
-## Holding
+The question is whether the core should continue to be improved one piece at a time, addressing each of these changes as it arrives, or whether it should be rebuilt around a structure that separates the duties the padding has combined, so that the changes can be met without each one adding to the confusion.
 
-Rebuild it, incrementally and next to the old one, for the reasons below.
+## IV. Reasons for the holding
 
-### 1. The padding mixes three jobs, and that's where the complexity comes from
+### A. The padding performs three duties, and that is the source of the complexity
 
-When the owner asked why so much complexity was scattered around, the padding turned out to be the common cause.
-It holds copies of the neighbors' rows, it's the top and bottom edge, and it decides how rows are numbered.
-Each of those leaks into code that should only be about one thing:
+The owner observed, while considering the edge setting, that there appeared to be a great deal of mixing of different invariants scattered around the program, and asked whether that was the reason so much complexity was scattered as well. On examination, the padding proved to be the common cause. It holds copies of the rows of neighboring bands, which is its proper purpose. It serves as the top and bottom edges of the grid, by virtue of never being written in the first and last bands. And it determines how rows are numbered in every array that has padding, which is why the accumulated light, stored without padding, required a numbering of its own.
 
-- `with_margin()` and the order of a pass checked whether a band has a neighbor, although they're only about timing.
-- `RowMass::accelerate_pixel()` exists only for the second pass at the sides, so the mass storage had to know about edges.
-- The light had its own row numbers, because it's stored without padding.
+Each of these duties leaks into code that ought to concern only one thing. The function that computes how far a pass may reach into the padding, `with_margin()`, and the order of rows within a pass both had to ask whether a band has a neighbor on a given side, although their only proper concern is timing. The storage of masses had to expose a function for computing a single pixel, `RowMass::accelerate_pixel()`, solely because the sides of the grid required the first and last pixel of each row to be computed a second time; the storage of masses thereby came to know about edges. And every place that touched the accumulated light had to convert between row numberings.
 
-Fixing each leak on its own would keep the cause.
-Separating the three jobs removes it: copies are only between real neighbors, edges are edge cells, and every array has one layout.
+It would be possible to repair each of these leaks individually, and several such repairs were in fact considered. But each repair would preserve the cause, and the next requirement, whether `wrap` or `bye`, would produce a new leak of the same kind. The new core instead separates the three duties at their root. Copies are kept only between bands that are truly neighbors, and only the `Schedule` decides which bands those are. Edges are represented by edge cells, which exist for no other purpose. And every array with a value for each cell shares a single layout, so that there is only one way in which rows are numbered.
 
-### 2. The edges belong in edge cells
+### B. The handling of edges belongs in edge cells
 
-An agent was given only the problem: a 2D grid stored row by row, and four edge settings.
-It knew nothing about the code, and nothing about the design this session had in mind.
-It proposed the same thing independently: one extra cell all around the grid, which the edge setting fills, and a loop that never knows the setting.
-Its prompt and answer are in `agent-20261220T140209-0600-edge-design.md`.
-Two independent answers to the same question are good evidence that it's the natural one.
+The design places one extra cell on each side of every row and one extra row above and below the grid, and it confines the entire effect of the edge setting to filling those cells immediately before they are read. Under `reflect`, they remain zero and are never written. Under `classic`, the cell to the left of a row receives the last cell of the row above, and the cell to the right receives the first cell of the row below, which are exactly the values that the existing loop happens to read from memory today. Under `wrap`, the cells at the sides receive the opposite ends of the same row, and the top and bottom are served by making the first and last bands neighbors. Under `bye`, the cells would be filled by whatever absorbing method is eventually chosen.
 
-It also described the old approach, the loop over the whole row followed by fixing the first and last pixel, as the alternative, with the same weakness the owner saw: the formula ends up written twice.
+The strongest evidence for this arrangement is that it was reached independently. When the question of where edge handling should live was put to an agent that had been told nothing about the program beyond a two-dimensional grid stored row by row and the four edge settings, and that was forbidden to read any of the code, it proposed the same arrangement: cells surrounding the grid, filled by a small policy, and a loop that never knows which policy is in effect. Its answer is recorded in `agent-20261220T140209-0600-edge-design.md`. Notably, it described the existing approach, a loop over the entire row followed by a correction of the first and last pixel, as the inferior alternative, and for the very reason the owner had identified: the formula for a single pixel ends up written twice and the two copies can drift apart. When two inquiries, one informed by the code and one deliberately ignorant of it, arrive at the same design, that is persuasive evidence that the design follows from the problem rather than from the habits of its author.
 
-What it costs: one cell on each side of a row, filled right before the row is accelerated.
-What it saves: the second pass, `accelerate_pixel()`, and every place that had to know how an edge works.
+The cost of edge cells is a few cells per row and a few writes per row. What they save is the second pass over the first and last pixel, the single-pixel function that the storage of masses was obliged to expose, and every place in the code that had to know how an edge behaves.
 
-### 3. Aligned rows are simpler, and not slower
+### C. Aligned rows are simpler, and they are not slower
 
-The roadmap already said the stride should waste memory for alignment, like `rowBytes` in image libraries, which the owner suggested.
-It was measured before it was decided (`measurements.md`, "Aligned rows were measured"):
+The design rounds the length of every row up to a whole number of AVX2 registers and starts every row at a sixty-four-byte boundary, accepting the small waste of memory that this entails. The owner suggested this, observing that image libraries commonly store a row stride separate from the width. The decision was not taken on that suggestion alone; it was measured first, in copies of the existing core that drew identical pictures in sixty-six test cases. With a single thread pinned to one core, aligned rows took six to ten percent less time, and aligned rows combined with a loop that runs over whole registers, without a scalar remainder and without the second pass for the first and last pixel, took six to twelve percent less. With sixteen threads, the differences ranged from four percent slower to fourteen percent faster, and the simpler loop was never slower than the existing one.
 
-| | Aligned | Aligned, and the loop over whole registers without a second pass |
-|---|---|---|
-| 1 thread, pinned | 6-10% faster | 6-12% faster |
-| 16 threads | -4 to +1% | -14 to 0% |
+It should be stated plainly that the decision rests on simplicity rather than speed. The profile described below showed that computation is not where most of the time goes at large sizes, so alignment alone could never have been the principal gain. What the measurement established is that the simplification costs nothing, and that is all that was required to adopt it.
 
-All variants drew the same pictures in 66 cases.
-The simpler loop was never slower, so the simplification costs nothing.
+### D. Copying rows once is the largest single gain
 
-The decision rests on the simplicity, not on the speed.
-The profile showed that compute is not where most of the time goes at large sizes, so alignment alone was never going to be the big win.
+Before the simulation was profiled, the copying of rows between bands was not suspected of any significance. The profile, recorded in `agent-20261220T194229-0600-profiling.md`, found that with sixteen threads it consumed eighteen to twenty-three percent of all time, and that all of it came from copying through `Edges`. Every row was copied twice, once into the shared structure and once out of it. Because all sixteen threads performed their copies at the same moment, from rows that had already left the cache, the memory of the machine was saturated, and each thread copied at roughly one gigabyte per second, against roughly forty gigabytes per second for a single thread copying alone. A variant in which each band copied directly from its neighbors' rows into its own copies, between two barriers, took nine to fifteen percent less time, and twelve to twenty-four percent less when the threads were pinned to cores.
 
-### 4. Copying rows once is the largest single gain
+The price of this arrangement is a second barrier in every pass. That price deserves to be acknowledged, because the existing design adopted `Edges` precisely so that a single barrier per pass would suffice, and that was the correct choice for as long as copying was cheap. It is no longer cheap, and the variant with two barriers was faster notwithstanding the additional wait. The new core therefore copies once, directly between neighbors, and `Edges` is abolished.
 
-Before the profile, copying rows between bands wasn't suspected at all.
-It turned out to be 18-23% of the time with 16 threads (`agent-20261220T194229-0600-profiling.md`), because every row was copied twice: into `Edges`, and out again.
-With all 16 threads copying at once, from rows that had left the cache, each thread only got about 1 GB/s.
-Copying straight from the neighbors' rows took 9-15% less time, and 12-24% less when pinned.
+### E. Bands differ in duration because of threads and caches, not because of their work
 
-The cost is a second barrier per pass. `Edges` existed so that one barrier was enough, and that was the right trade when the copy was cheap.
-It isn't cheap, and the measured variant with two barriers was still faster.
+The question of why some bands finish later than others produced the most instructive sequence of inquiries in this work. An agent that traced the arrival of every thread at the barrier, recorded in `agent-20261220T204233-0600-barrier-timing.md`, found that at 1920x1080 a pass computed for about three and a half milliseconds while threads waited a median of about one and a half milliseconds for the last of them, and that when threads were pinned, the same bands were last nearly every time. It concluded that uneven work cost about forty percent of each pass. The profiling agent, however, had estimated that distributing the rows evenly would recover only about one and a half percent. Two careful inquiries thus appeared to contradict each other.
 
-### 5. Bands are slow because of threads and caches, not because of their work
+Rather than choose between them, a third agent was asked to find the cause, and its findings are recorded in `agent-20261220T205133-0600-uneven-bands.md`. It established that every band in the interior of the grid executes the same number of instructions, to within one tenth of one percent, and that a scene containing no objects at all exhibits the same pattern as a scene with glass, so that the contents of a band have nothing to do with its duration. The waiting arises instead from three sources. Threads that are not pinned are moved between cores and preempted, at random, from one pass to the next. Drawing the picture assigns each band to whichever thread happens to be free, so that afterwards many threads hold another band's rows in their caches. And the first and last bands have only one neighbor each, and therefore fewer copied rows to recompute in every pass, so they finish early. A fourth source, a particular core on the owner's machine that is interrupted by something outside the program about one hundred and ninety times per second, is real but peculiar to that machine. The owner had in fact proposed, before the result was known, that threads were losing their caches when switched away from or moving between cores, and that hypothesis was substantially confirmed.
 
-The barrier traces suggested that uneven work cost about 40% at 1920x1080 (`agent-20261220T204233-0600-barrier-timing.md`).
-The profiling agent had estimated that evening out the rows would only gain 1.5%.
-Instead of choosing between two agents, a third one was asked to find the cause (`agent-20261220T205133-0600-uneven-bands.md`).
-It found that every band runs the same number of instructions, within 0.1%, and that a scene without glass looks the same.
-The waiting comes from threads being moved when they're not pinned, from drawing on whichever thread is free, which leaves other bands' rows in a thread's cache, and from the first and last band having less work.
-The owner had guessed the cache and the moving threads before the result came in.
+The two earlier inquiries were therefore both correct within their terms: the rows were nearly even, and the waiting was large, but the waiting did not come from the rows. The design accordingly declines to weight bands by their contents. It assigns each band to be drawn by the thread that simulates it, which reduced the time of a call by three to fourteen percent when threads were pinned, and it sizes bands by a simple estimate of their cost, approximately the number of rows plus half the number of steps per pass for each neighbor, which gives the first and last bands slightly more rows and distributes leftover rows rather than leaving the last band short.
 
-So the design does not weight bands by what's in them.
-It draws each band on its own thread, which took 3-14% less time when pinned, and sizes bands by a simple cost, about `rows + pass_steps / 2` for each neighbor.
+### F. Threads are pinned only together with a barrier that sleeps
 
-### 6. Pinning only together with a barrier that sleeps
+Pinning each thread to its own core reduced the time threads spent waiting from twenty-one percent of a call to six. Pinning is therefore valuable, but the measurements also showed that it is dangerous on its own. When the process was confined to exactly sixteen processors, it became two to four times slower, and when pinned threads had to share their cores with competing work, the rarest and longest waits reached thirty-six milliseconds. The reason is that a spinning thread which loses its core holds up all the others, while the waiting threads continue to occupy cores that the late thread needs, and the operating system cannot know that their spinning is futile.
 
-Pinning took the waiting from 21% to 6% of a call.
-But a process limited to exactly 16 CPUs was 2-4 times slower, and a pinned thread sharing its core with a busy loop made the worst waits 36 ms.
-A spinning thread that loses its core holds up all the others, and spinning waiters keep cores busy that the late thread needs.
+The owner asked whether a longer wait makes it more likely that the end is near, and suspected that intuition of being the gambler's fallacy. The traces answered the question. Within the normal range of waiting, the arrivals of threads are tightly clustered and spinning is the correct strategy. But beyond that range, a long wait signifies that a thread has been preempted, and a preempted thread is absent for a full scheduling interval; once a wait exceeded five hundred microseconds, its median duration was 1.8 milliseconds. A long wait therefore predicts a longer one, and that is the moment at which a thread should stop spinning and sleep. Because waking a sleeping thread was measured to cost only three to six microseconds, a fixed threshold of about one hundred and fifty microseconds costs almost nothing in the ordinary case and releases the core precisely when it is needed. An adaptive threshold was considered and found not to be worth its complexity, since sleeping is so inexpensive.
 
-The traces answered the owner's question of whether waiting longer predicts waiting longer: past the normal range, it does.
-Once a wait passed 500 µs, its median was 1.8 ms, which is a preempted thread, not a slow one.
-Sleeping costs about 5 µs, so a fixed threshold of about 150 µs costs almost nothing in the normal case and frees the core when something went wrong.
+The owner also asked whether a thread that voluntarily yields might be rewarded by the scheduler. It is not. On Linux's current scheduler, a yielding thread's deadline is pushed back by one time slice each time it yields, which reorders it among the threads on its own processor but grants it no additional time and does nothing for a late thread waiting on a different processor. Worse, a thread that has yielded many times during a long wait accumulates a distant deadline, so that after the barrier releases it, it is the thread most likely to lose its processor to competing work and to become the next late arrival. A sleeping thread, by contrast, leaves its processor idle, and an idle processor actively draws in threads waiting elsewhere. This reasoning is drawn from how the kernel is understood to work rather than from measurement, and the opinion says so. It was also noted that trading firms avoid the entire problem by reserving cores for threads that spin forever, but that this requires administrative control of the machine and is suitable only for benchmarking on a single computer, not for a program that must run on ordinary desktops.
 
-Yielding was considered and rejected for long waits.
-On Linux's EEVDF scheduler, a yield only helps threads on the same CPU, and it pushes the yielding thread's deadline back every time, so after a long wait full of yields that thread becomes the next late one.
-A sleeping thread leaves its CPU idle, and an idle CPU pulls in the waiting thread.
-That part was reasoned from how the kernel works, not measured.
+### G. Locks, rather than unsafe code, govern the copying of rows
 
-Trading firms avoid the problem by reserving cores and spinning forever.
-That needs root and boot options, so it's for benchmarks on one computer, not for a program that runs on ordinary desktops.
+Copying directly from neighbors means that one band reads another band's rows while that other band writes its own copies. Programs of this kind commonly accomplish such access with raw pointers, relying on the barriers alone to guarantee that no two threads touch the same memory in conflicting ways. The design instead divides each band into three regions, its copies above, its own rows, and its copies below, each guarded by its own lock. During the copying phase, a band holds its own copies exclusively and its neighbors' own rows in shared mode, so that no lock is ever sought in two conflicting ways at once, and a band that is its own neighbor, as a single band under `wrap` would be, is accommodated because its own rows and its copies are guarded separately. The loops already receive each row as a separate slice, so the three regions need not be adjacent in memory. This preserves the existing core's guarantee that the simulation contains no `unsafe` code, at the cost of a handful of lock operations per pass, which is negligible against the duration of a pass.
 
-### 7. Locks instead of `unsafe`
+### H. The interface
 
-Copying straight from the neighbors means a band reads another band's rows while that band writes its own copies.
-Stencil codes usually do that with raw pointers and the barriers as the only guarantee.
-The design splits each band into three regions, copies above, own rows and copies below, each behind its own lock.
-In the copy phase, a band takes its copies exclusively and its neighbors' own rows shared, so no lock is ever wanted twice in conflicting ways.
-The loops already get every row as its own slice, so the regions don't have to be next to each other in memory.
+The four constructors of `Simulation`, namely `new`, `with_threads`, `with_schedule` and `from_state`, are replaced by a single builder. The existing constructors would otherwise have multiplied with every option the roadmap anticipates, beginning with pinning and the reading of hardware topology. The builder's final step returns an error rather than panicking when an edge is requested that does not yet work or when a saved state does not match the size of the scene. The separate accessors for width and height are replaced by a single accessor for the size, and the size is stored only in the `Schedule`, which resolves a duplication that the roadmap had already identified for correction.
 
-This keeps the old design's guarantee that there's no `unsafe` in the simulation, at the cost of a few lock operations per pass.
+## V. Alternatives considered and rejected
 
-### 8. The interface
+The most natural alternative was to continue as before and improve the existing core one piece at a time. That course was rejected for the reasons given in Part IV.A: each improvement would have preserved the three duties of the padding, and the next requirements would have deepened the confusion rather than relieved it.
 
-A builder replaces `new`, `with_threads`, `with_schedule` and `from_state`, which would otherwise grow with pinning, topology and every later option. `build()` returns errors instead of panicking for an edge that doesn't work yet or a state of another size. `size()` replaces `width()` and `height()`, and the size is stored only in the `Schedule`, which settles a tidying item the roadmap already had.
+Several alternatives for the storage of masses were measured and rejected before the palette was adopted. Storing masses as runs of equal value was two to three times slower in scenes with many small objects. A palette restricted to exactly two masses gained nothing in rows containing three or more. Making the storage generic over its representation, rather than choosing it per row through an enumeration, was rejected because the appropriate representation depends on the row and is known only when the program runs. Sixteen-bit floats were considered for the processor and deferred to the graphics card version, where small differences in the pictures are acceptable in any event.
 
-## Alternatives that were rejected
+Fusing the movement of waves and the accumulation of light into a single loop was measured and found to be the same speed or two percent slower, and it was abandoned. Weighting bands by their contents was rejected once it was shown that all bands perform the same work. Moving the boundaries between bands while the simulation runs was rejected because about half of the waiting that remains after pinning is random from one pass to the next, so no adjustment based on past durations could recover more than a small part of it. Pure spinning at the barrier was rejected because it is fragile under competition, as the traces demonstrated, and yielding during long waits was rejected for the reasons given in Part IV.F.
 
-| Alternative | Why not |
-|---|---|
-| Keep improving the old core piece by piece | Each piece would keep the padding's three jobs, and `wrap` and `bye` would make them worse |
-| Runs of equal masses instead of a palette | 2-3 times slower with small objects, measured |
-| A palette for exactly two masses | Gained nothing in rows with three or more masses, measured |
-| Generics instead of an enum for how masses are stored | The choice depends on the row, so it's only known when running |
-| 16-bit floats on the CPU | Moved to the GPU version, where small differences in the pictures are allowed anyway |
-| Moving and adding up the light in one loop | The same or 2% slower, measured |
-| Weighting bands by glass or light | Bands do the same work, measured |
-| Moving band boundaries while running | About half of what's left after pinning is random, so it could only recover a small part |
-| Pure spinning | Fine with free cores, fragile otherwise, measured under competition |
-| Yielding while waiting long | Doesn't help the late thread, and on EEVDF makes the yielder late next time |
-| Reading the hardware topology by hand | `hwlocality` does it, pins threads on every operating system, and is allowed: the dependency rule is about C libraries that do heavy work on data, like `zstd`, not about `hwloc` |
-| A barrier of our own | The owner didn't want custom synchronization code in the repository. `hurdles` counts with atomics, and has to be traced before it's chosen |
+Two alternatives were rejected on grounds of the owner's preferences rather than measurement, and they are recorded as such. Reading the hardware topology by parsing the operating system's files directly was set aside in favor of `hwlocality`, a wrapper around the `hwloc` library, once the owner clarified that the project's rule against C and C++ dependencies is directed at libraries that perform heavy computation on data, such as `zstd` or `zlib`, where the absence of memory safety is most dangerous, and not at a library that chiefly asks the operating system for information. A barrier written specifically for this project was set aside because the owner did not wish to maintain custom synchronization code in the repository; the `hurdles` crate, which counts arrivals with atomic operations, is the leading candidate, but it must be traced under the same conditions as the existing barrier before it is chosen.
 
-## The strongest arguments against
+## VI. The strongest objections
 
-A decision should state what speaks against it.
+A decision of this kind should state fairly what may be said against it, and the following objections are the strongest.
 
-**A rewrite is risky.** The old core works, and has many small fixes in its tests and its measurements.
-The answer is the order of the rewrite: next to the old core, compared with it bit for bit on every step, across scenes, sizes from 1x1, thread counts, batches, both edges and saved states.
-Nothing is deleted until everything matches.
+It may be objected, first, that a rewrite is inherently risky, and that the existing core works and embodies a great many small corrections in its tests and measurements. The objection is serious, and the design answers it through the manner of the rewrite rather than by denying the risk. The new core is built beside the existing one, and after every step a program containing both compares them across three scenes, sizes from a single pixel upward, from one to sixteen threads, uneven numbers of steps, both edges that currently work, and saved states. Nothing is removed until every comparison is identical bit for bit. The existing core thus remains the standard of correctness until the moment it is retired.
 
-**Two barriers per pass instead of one.** Each barrier costs a few microseconds and lets jitter accumulate twice.
-The measured variant with two barriers was faster anyway, because the copy it saved was far more expensive.
-If a later barrier is slower, this is the first thing to measure again.
+It may be objected, second, that two barriers per pass double the opportunities for jitter to accumulate. That is true, and it is the reason this element of the design should be measured again whenever the barrier changes. But the measured variant with two barriers was faster than the existing core with one, because the copy it eliminated was far more costly than the additional wait.
 
-**Three regions with locks are more structure than one array.** They are.
-But they replace the padding, `Edges`, their two alternating sets, and the special cases for bands without neighbors.
+It may be objected, third, that three regions guarded by locks are more structure than a single array. They are. But they replace the padding, the shared `Edges`, the alternation between two sets of them, and the special treatment of bands without neighbors, so that the total amount of structure is reduced even though its parts are more explicit.
 
-**Wasting 15 cells per row for alignment.** At 1920 pixels, that's under 1%, plus rounding the stride up.
-Starting rows at index 1 would waste less, but then the cells aren't aligned, which is what was measured.
+It may be objected, fourth, that starting the cells of each row at an aligned offset wastes memory. At a width of 1920 pixels the waste is under one percent, together with the rounding of each row to a whole number of registers. Starting the cells at the second position of each row would waste less, but the cells would then be misaligned, and it was aligned cells that were measured.
 
-**The cache problem isn't solved.** A band at 1920x1080 is still about 6 MB, against 4 MB of L3 for each core, which is why there are only 0.4 instructions per cycle.
-The design doesn't fix that in the first version.
-It only makes sure the layout allows tiles of columns or fewer bytes per cell later, because doing it now would mean deciding without measurements.
+It may be objected, finally, that the design does not solve the problem of the cache. At 1920x1080, a band with its copies occupies about six megabytes, while each core is entitled to about four megabytes of the shared cache, and this is why the processor completes only about four tenths of an instruction per cycle at that size. The objection is correct, and the design does not claim otherwise. It deliberately refrains from choosing a remedy in its first version, because the candidates, which include dividing bands into tiles of columns and reducing the number of bytes stored for each cell, have not been measured. It undertakes only to choose a layout that permits either remedy later.
 
-## Where earlier reasoning went wrong
+## VII. Errors acknowledged
 
-These are recorded so that the same mistakes aren't made again.
+Several errors of reasoning occurred in the course of this work. They are recorded here because the value of this opinion as precedent depends on candor about how its conclusions were reached.
 
-- **A rule that wasn't the owner's** made "identical pictures" a requirement for a while.
-  It came from reading the checksums in the notes as a goal instead of a tool.
-  Rules should say who decided them, or be checked with the owner when they seem to block something.
-- **The dependency rule was too broad.** It said "no large C or C++ libraries", which ruled out `hwloc` for no reason.
-  It's about memory safety in code that does heavy work on data, and the notes now say so.
-- **Estimates were reported too confidently.** "36% faster at 960x1080" turned out to be 4%, within the noise, once the old and new versions were compared directly.
-  Small sizes vary a lot between runs, and two separately compiled programs can differ by 5% for no reason.
-- **Measuring several simulations in one process** made 800x800 look over twice as slow, because idle threads kept spinning.
-  Multithreaded measurements need one simulation per process.
-- **A test that sent Ctrl-C with `timeout -s INT`** sent it twice, which looked like saving was broken.
-  It wasn't.
-- **Two agents contradicted each other** about uneven bands.
-  The right response was a third measurement aimed at the cause, not picking the more convincing report.
-- **Changes in documents went wrong in small ways:** a heading was lost when a section was inserted, and a replacement deleted the section after it.
-  Checks that compare what's there before and after caught them.
+A requirement that pictures remain identical bit for bit was adopted for a time without the owner's assent, because the checksums in the notes were read as a goal rather than as a tool. Rules recorded in the project's documents should state who adopted them, and any rule that appears to obstruct a reasonable course should be confirmed with the owner before it is obeyed.
 
-## What this decision does not decide
+The project's rule on dependencies was recorded too broadly, as a prohibition on large C or C++ libraries, and on that basis `hwloc` was ruled out for no good reason. The rule has since been restated to reflect its actual purpose, which concerns memory safety in code that performs heavy computation on data.
 
-- How `bye` works: a layer that absorbs, or a formula at the edge.
-  The edge cells allow both.
-- Whether rayon stays, if waking the threads for every call turns out to need threads of our own.
-- How bands fit into the cache: tiles of columns, fewer bytes per cell, or both.
-- What counts as a cell and what as a pixel in the code's names.
-  The notes currently say cell for the grid and pixel for the picture.
+A gain of thirty-six percent at one size was reported with more confidence than it deserved. When the old and new versions were later compared directly, the gain was four percent, which is within the variation between runs at that size. Small sizes vary considerably from run to run, and two separately compiled programs can differ by several percent for reasons unrelated to any change in their code.
 
-These are open questions in `DESIGN.md`, and each will be decided with its own measurements.
+Several simulations with many threads were once measured within a single process, which made a small size appear more than twice as slow as it was, because idle threads continued to spin while another simulation was being measured. Multithreaded measurements require one simulation per process. In another instance, a test that sent the program an interrupt through `timeout -s INT` in fact delivered the interrupt twice, which made it appear that saving after an interrupt was broken, when the program had correctly treated the second interrupt as an instruction to quit without saving.
+
+When two agents' reports contradicted each other, the correct response was not to select the more persuasive of them but to commission a third inquiry directed at the cause, and that is what was done. Finally, edits to the documents themselves went wrong in small ways on more than one occasion: a heading was lost when a section was inserted beside it, and a deletion removed the section that followed the intended one. In each case, a check that compared the content before and after the edit revealed the error, and such checks should be used whenever documents are restructured.
+
+## VIII. What this decision does not decide
+
+This decision does not determine how the `bye` edge will absorb waves, whether by a formula applied at the edge cells or by a layer of increasing damping around the grid; the edge cells accommodate either. It does not determine whether `rayon` will remain the means of running threads, a question that depends on whether the cost of waking threads at every call can be reduced without threads of the project's own. It does not determine how bands will be made to fit in the cache. And it does not settle whether the code should speak of cells or of pixels within the simulation, beyond the present usage of the notes, which call the units of the grid cells and the units of the picture pixels. Each of these questions is listed in `DESIGN.md` and will be decided on its own evidence.
+
+## Conclusion
+
+The existing core was built well, and it has served as the foundation for every measurement on which this decision relies. But it was built for requirements that no longer hold, around a structure that confuses three duties, and the measurements have located its greatest costs in places its design did not contemplate. The new core separates those duties, confines the edges to edge cells, gives every array a single layout, copies rows once between true neighbors, and leaves the remaining questions to be answered by measurement. It shall be built incrementally beside the existing core, which shall remain the standard of correctness until the two agree in every respect.
+
+It is so ordered.

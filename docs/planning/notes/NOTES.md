@@ -40,6 +40,7 @@ The number of threads still shouldn't change the picture, because that's the eas
 - Markdown files have one sentence per line, and lines aren't wrapped otherwise.
   Diffs then only show the sentences that changed, and nothing has to be rewrapped after an edit.
   Tables, headings and code blocks stay as they are.
+  The exception is `docs/planning/DESIGN_DEFENSE.md`, which is written as an opinion in paragraphs, to be read rather than diffed.
 - Long lines of code are better than lines that are wrapped by hand.
   Only chains are split: each call that really changes the output, like `map()`, gets its own line, and `iter()` or `enumerate()` can stay on the line before.
 - Specific names are better than short ones, and long names are fine.
