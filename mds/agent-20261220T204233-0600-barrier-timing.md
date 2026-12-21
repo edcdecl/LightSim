@@ -1,8 +1,7 @@
 # Agent: how threads arrive at the barrier
 
 - **Started:** 2026-12-20T20:42:33-06:00
-- **Purpose:** measure how long threads wait for the last one at every pass, to decide whether the barrier should spin, or spin
-  and then sleep, and after how long
+- **Purpose:** measure how long threads wait for the last one at every pass, to decide whether the barrier should spin, or spin and then sleep, and after how long
 - **Worked in:** the scratchpad only, not in the project
 
 ## Prompt
@@ -100,28 +99,22 @@ All three setups had rare outliers up to about 3 ms.
 
 ## What I made of it
 
-- **The barrier itself was slower than it should be:** `spin::Barrier` with the fair lock took 8-13 µs to let threads go after
-  the last one arrived, more than waking a sleeping thread, and it stalled for up to 5.6 ms under `taskset`. That's because its
-  waiters keep taking the lock that the last thread needs.
-- **Long waits do predict longer waits,** past the normal range: once a wait passed 500 µs, its median was 1.8 ms. So your
-  intuition about dynamic waiting was right in this sense: a long wait means something went wrong, which is when sleeping helps.
+- **The barrier itself was slower than it should be:** `spin::Barrier` with the fair lock took 8-13 µs to let threads go after the last one arrived, more than waking a sleeping thread, and it stalled for up to 5.6 ms under `taskset`.
+  That's because its waiters keep taking the lock that the last thread needs.
+- **Long waits do predict longer waits,** past the normal range: once a wait passed 500 µs, its median was 1.8 ms.
+  So your intuition about dynamic waiting was right in this sense: a long wait means something went wrong, which is when sleeping helps.
 - **A fixed threshold of about 150 µs is enough,** because sleeping only costs about 5 µs, so an adaptive one isn't worth it.
-- **Pinning alone makes competition worse:** with busy loops alongside, a pinned thread has nowhere else to go, and the rare
-  worst waits reached 36 ms.
-- **The agent concluded that uneven work causes about 40% waiting at 1920x1080.** That contradicted the profiling agent, which
-  had estimated only 1.5% from evening out the rows. I pointed out that both could be right if some rows or cores cost more, and
-  suggested finding out what makes those bands slower before designing anything around it. The next agent showed that the
-  bands' work is even after all, and the waiting has other causes.
-- **It didn't test a counter barrier,** like `hurdles`. Its claim that one would let threads go in under 1 µs is an estimate.
+- **Pinning alone makes competition worse:** with busy loops alongside, a pinned thread has nowhere else to go, and the rare worst waits reached 36 ms.
+- **The agent concluded that uneven work causes about 40% waiting at 1920x1080.** That contradicted the profiling agent, which had estimated only 1.5% from evening out the rows.
+  I pointed out that both could be right if some rows or cores cost more, and suggested finding out what makes those bands slower before designing anything around it.
+  The next agent showed that the bands' work is even after all, and the waiting has other causes.
+- **It didn't test a counter barrier,** like `hurdles`.
+  Its claim that one would let threads go in under 1 µs is an estimate.
   You asked about that, and it went into the roadmap as something to trace before choosing a barrier.
 
 ## What followed
 
-1. Before this agent finished, you asked about voluntary yielding, which led to a discussion of what Linux's EEVDF scheduler does
-   with `sched_yield()`, whether yielding earns a thread extra time (it doesn't), how trading firms avoid the problem (cores
-   reserved for one spinning thread each), kernel bypass, and Windows' scheduler. The conclusion went into `NOTES.md`: sleep
-   rather than yield for long waits.
-2. The measurements went into `NOTES.md`, and section 3 of `ROADMAP.md` got the steps that followed: a barrier where waiters
-   only read a counter and that sleeps after about 150 µs, traced first; pinning only together with it; and not waking the
-   threads again for every call of `advance()`.
+1. Before this agent finished, you asked about voluntary yielding, which led to a discussion of what Linux's EEVDF scheduler does with `sched_yield()`, whether yielding earns a thread extra time (it doesn't), how trading firms avoid the problem (cores reserved for one spinning thread each), kernel bypass, and Windows' scheduler.
+   The conclusion went into `NOTES.md`: sleep rather than yield for long waits.
+2. The measurements went into `NOTES.md`, and section 3 of `ROADMAP.md` got the steps that followed: a barrier where waiters only read a counter and that sleeps after about 150 µs, traced first; pinning only together with it; and not waking the threads again for every call of `advance()`.
 3. You asked me to find out why some bands are slower, which was the next agent.

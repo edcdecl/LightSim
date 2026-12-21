@@ -1,13 +1,14 @@
 # LightSim
 
-Simulates light as waves. A beam shines through a glass disc, which bends each color by a different amount and splits the
-light into a rainbow.
+Simulates light as waves.
+A beam shines through a glass disc, which bends each color by a different amount and splits the light into a rainbow.
 
 ![A white beam enters a glass disc from above and comes out split into red, yellow, green and blue](docs/light.jpg)
 
-Every pixel is pulled toward the average of its neighbors, so waves spread out by themselves. Glass is an area that reacts
-more slowly, and a little differently for red, green and blue. Bending, colors, reflections and the stripes next to the beam
-all come from that one rule. Like on film, the picture shows all the light that has arrived so far.
+Every pixel is pulled toward the average of its neighbors, so waves spread out by themselves.
+Glass is an area that reacts more slowly, and a little differently for red, green and blue.
+Bending, colors, reflections and the stripes next to the beam all come from that one rule.
+Like on film, the picture shows all the light that has arrived so far.
 
 Originally made by [luna.judah](https://snap.berkeley.edu/project?username=luna%2ejudah&projectname=Light%20simulation).
 
@@ -21,12 +22,13 @@ cd LightSim
 RUSTFLAGS="-C target-cpu=native" cargo install --path .
 ```
 
-`target-cpu=native` makes it a lot faster by using everything your CPU supports. If you want to copy the program to a
-computer with an older CPU, leave that part out.
+`target-cpu=native` makes it a lot faster by using everything your CPU supports.
+If you want to copy the program to a computer with an older CPU, leave that part out.
 
 ## Using it
 
-Save 300 images. The folder has to exist:
+Save 300 images.
+The folder has to exist:
 
 ```sh
 mkdir out
@@ -45,8 +47,8 @@ Make a video:
 light-sim --frames 300 -o - | ffmpeg -framerate 60 -i - -pix_fmt yuv420p light.mp4
 ```
 
-Without `--frames`, it keeps going until you press Ctrl-C. The images that are already drawn are still written, and pressing
-it again quits right away.
+Without `--frames`, it keeps going until you press Ctrl-C.
+The images that are already drawn are still written, and pressing it again quits right away.
 
 ### Outputs
 
@@ -97,14 +99,13 @@ light-sim --object rectangle,x=230,y=400,width=300,height=60,absorb=0/0.02/0.02 
 light-sim --object polygon,points=100/250/420/520/100/520 -o - | ffplay -
 ```
 
-Shapes are `circle`, `ellipse`, `rectangle` and `polygon`, and materials are `glass`, `mirror` and `black`. Each can be changed
-with `mass`, `absorb` and `tint`. Objects made of the same material can overlap, to make new shapes. `--object none` leaves
-out the disc, and `light-sim --help` has the details.
+Shapes are `circle`, `ellipse`, `rectangle` and `polygon`, and materials are `glass`, `mirror` and `black`.
+Each can be changed with `mass`, `absorb` and `tint`.
+Objects made of the same material can overlap, to make new shapes. `--object none` leaves out the disc, and `light-sim --help` has the details.
 
 ### Lights
 
-`--light` replaces the light at the top, and can be given more than once too. `X/Y` is a point, and `X/Y/X/Y` is a line that
-shines to both sides:
+`--light` replaces the light at the top, and can be given more than once too. `X/Y` is a point, and `X/Y/X/Y` is a line that shines to both sides:
 
 ![Two points of light make a fan of bright and dark stripes, and a beam that shines to the right through a glass disc](docs/lights.jpg)
 
@@ -121,29 +122,29 @@ Single points and slanted lines look best with a longer `--light-period`, becaus
 
 ### Saving and continuing
 
-`--sim-save` saves the simulation when the run ends, also after Ctrl-C or when an output is closed. `--sim-resume` continues
-it later, and the frame numbers continue where they stopped:
+`--sim-save` saves the simulation when the run ends, also after Ctrl-C or when an output is closed. `--sim-resume` continues it later, and the frame numbers continue where they stopped:
 
 ```sh
 light-sim --frames 300 --sim-save run.sim -o out/{:05}.png
 light-sim --frames 300 --sim-resume run.sim --sim-save run.sim -o out/{:05}.png
 ```
 
-The file only has the waves, not the scene, so give the same options again. The size has to be the same. A file is 36 bytes
-for each pixel, which is 75 MB at 1920x1080.
+The file only has the waves, not the scene, so give the same options again.
+The size has to be the same.
+A file is 36 bytes for each pixel, which is 75 MB at 1920x1080.
 
 ### Tips
 
-- **Process each image as soon as it's finished**, with GNU tar. The command gets the image on stdin, and its name in
-  `$TAR_FILENAME`:
+- **Process each image as soon as it's finished**, with GNU tar.
+  The command gets the image on stdin, and its name in `$TAR_FILENAME`:
 
   ```sh
   light-sim -o tar:png:- | tar x --to-command='COMMAND'
   ```
 
-- **PowerShell** before version 7.4 corrupts data in pipes. Write to files there, or use `cmd`.
-- **Scripts** can check the exit code: 0 if every frame was written, 1 after an error, 130 after Ctrl-C, and 141 if the
-  program reading the output ended early.
+- **PowerShell** before version 7.4 corrupts data in pipes.
+  Write to files there, or use `cmd`.
+- **Scripts** can check the exit code: 0 if every frame was written, 1 after an error, 130 after Ctrl-C, and 141 if the program reading the output ended early.
 
 ## Speed
 
