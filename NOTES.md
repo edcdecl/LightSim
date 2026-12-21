@@ -74,12 +74,15 @@ small `main` that creates `Renderer(nullptr, 2)`, calls `Calculate()` 16 times a
 ## How the program is built
 
 ```
-main.rs          the loop: take a buffer, advance, render, send
-args.rs          command line. parse() returns the options and the Scene
-object_spec.rs   --object
-status.rs        --status lines, printed by the main loop
-output/          everything that writes images. Uses nothing from the simulation except Size
-simulation/      the library
+src/
+  lib.rs, simulation/   the library
+  bin/light-sim/        the program, which only uses the library through its public interface
+    main.rs             the loop: take a buffer, advance, render, send
+    args.rs             command line. parse() returns the options and the Scene
+    object_spec.rs      --object
+    schedule_image.rs   --dump-schedule
+    status.rs           --status lines, printed by the main loop
+    output/             everything that writes images. Uses nothing from the simulation except Size
 ```
 
 ### Simulation

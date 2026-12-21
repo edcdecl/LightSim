@@ -103,7 +103,7 @@ long line. The C++ version does this too. It was hard to see until lights could 
 
 ## After this is done: `imgtee`
 
-`src/output/` could become a project of its own: `tee` for images, which reads them from any program and writes them to
+`src/bin/light-sim/output/` could become a project of its own: `tee` for images, which reads them from any program and writes them to
 several places at once. It needs its own plan first, because what's here now is only what a simulator needs.
 
 ```sh

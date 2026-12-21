@@ -37,7 +37,7 @@ bench = false
 
 [[bin]]
 name = "light-sim"
-path = "src/main.rs"
+path = "src/bin/light-sim/main.rs"
 bench = false
 
 [[bench]]
