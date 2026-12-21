@@ -94,9 +94,11 @@ Steps:
       into tiles. Then choose the number of threads and steps per pass together, from the size of the bands and the cache,
       instead of `pass_steps()`'s table, which was only measured with 16 threads. With 14 threads, 1920x1080 is already 10%
       faster than with 16
-- [ ] Find out why some bands take longer, and balance their work, not their rows. At 1920x1080, threads wait about 1.4 ms of
-      a 3.4 ms pass for the last one, and pinned, it's the same bands almost every time. Size bands by cost, place threads
-      differently, or move band boundaries while running, depending on the cause
+- [x] Find out why some bands take longer. It's not their work: threads that aren't pinned are moved and preempted, drawing
+      makes threads lose their cache, and the first and last band have less to do. See `NOTES.md`
+- [ ] Draw each band on its own thread, instead of whichever is free. That took 3-14% less time when pinned
+- [ ] Size bands by their cost, about `rows + pass_steps / 2` for each neighbor: the first and last band get about
+      `pass_steps / 2` more rows, and leftover rows are spread out instead of making the last band shorter
 - [ ] A barrier that lets threads go quickly, where waiters only read a counter, like `hurdles`, and that sleeps after spinning
       for about 150 µs. Sleeping costs about 5 µs, and longer waits are mostly preemption, where sleeping frees the core for the
       late thread. Trace it first, like `spin::Barrier` was: how quickly it lets threads go, and with busy loops alongside and
@@ -104,6 +106,9 @@ Steps:
 - [ ] Pin each thread to a core, with neighboring bands on the same CCD, but only together with that barrier. Pinning made
       1920x1080 14% faster, but a pinned thread that has to share its core has nowhere else to go
 - [ ] Don't wake the threads again for every call of `advance()`, which takes 180-260 µs at 1920x1080
+- [ ] Choose the number of threads, where to pin them and how big bands are from the hardware: which cores are physical, which
+      share an L3 cache, and how big it is. `hwlocality`, a wrapper around `hwloc`, reports all of it and pins threads on every
+      operating system. Keep defaults that work without it, and options to override it. `--threads` already exists
 
 ## 4. `--edge`
 
@@ -150,6 +155,10 @@ long line. The C++ version does this too. It was hard to see until lights could 
 - [ ] Read format options like `compression=` with `serde` once there are more than a few
 - [ ] More wavelengths than red, green and blue, for a smooth rainbow. They'd be mixed down to sRGB when drawing, and the time
       grows with their number: 8 would take about 2.7 times as long
+- [ ] Lights that turn on and off at their own times, with their own period and phase, like `--light 100/300,start=0,stop=500`.
+      Now one `--light-steps` and one wave are shared by all lights. Each `Light` would need the timing, and the light
+      heights would have to be worked out for each light instead of once for all. Easiest in the new core, where
+      `LightColumns` is rebuilt anyway
 - [ ] Objects from an image, like `--object-image lens.png`
 - [ ] Outputs that start a command, like `'ppm:|ffplay -'`. The command's exit code tells whether it failed or was closed
       on purpose
@@ -187,6 +196,7 @@ How everything works, how to check and measure changes, and what was learned alo
 - **Moving and exposing a row in one loop:** it isn't faster than two.
 - **CMYK:** it describes ink, not light. Finished images can be converted.
 - **A built-in window:** `ffplay` can show frames from a pipe.
-- **Compression or other image processing in the program:** pipes cover it, without adding large C or C++ libraries.
+- **Compression or other image processing in the program:** pipes cover it, without adding C or C++ libraries like `zstd`
+  or `zlib`, which aren't memory safe.
 - **Running a command for every frame:** starting processes is too slow. `tar --to-command` can do it for a `tar` output.
 - **Packing the glass mask into bits:** it made `render()` about 30% slower and would save under 2% of the memory.

@@ -302,7 +302,8 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   steps differed by up to 5% at 800x800 and 1920x1080, so smaller differences aren't real.
 - **Measure threads in separate programs.** Several simulations in one program made 800x800 look over twice as slow, probably
   because threads that just finished keep spinning while the next simulation is measured.
-- Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one.
+- Using all 32 hardware threads was over twice as slow as 16, because the barrier waits for the slowest one. But the second
+  hardware threads cost nothing when they're used instead: simulation threads on CPUs 16-31 were as fast as on 0-15.
 - **`spin` needs its `use_ticket_mutex` feature.** Threads that wait at its barrier keep taking a lock, and the last one needs the
   same lock to arrive. Without a fair lock, it sometimes hardly got a turn: debug builds with 16 threads got stuck for many
   seconds in about a third of the runs. The fair lock also takes 41% less time at 100x100 and 16% less at 400x400. From 800x800
@@ -375,6 +376,29 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   Counter barriers, where waiters only read, like `hurdles`, weren't traced. The earlier comparison only measured whole steps:
   they never got stuck and were the fastest, but nobody measured how quickly they let threads go, or how they behave with
   competition.
+- **Why some bands take longer:** not their work. Every band in the middle ran the same number of instructions, within 0.1%,
+  and a scene without objects had the same pattern, so it's not the glass. Threads waiting for the slowest one, at 1920x1080:
+
+  | Setup | Waiting |
+  |---|---|
+  | Not pinned | 21% of a call |
+  | Pinned | 10-11% |
+  | Pinned, and each band drawn by its own thread | about 6% |
+
+  - **Not pinned, threads are moved and preempted,** randomly from pass to pass. That's most of it.
+  - **Drawing makes threads lose their cache.** `render()` lets rayon draw each band on whichever thread is free, so afterwards
+    threads have another band's rows in their cache. Drawing each band on its own thread took 3% less time at 1920x1080 and
+    14% less at 800x800, when pinned. Not pinned, it made no difference.
+  - **The first and last band finish early,** because they have only one neighbor, so fewer copied rows to compute again in
+    every pass: 5-8% for the first, and 17-20% for the last one at 1920x1080, which also has fewer rows. That fits a cost of
+    about `rows + pass_steps / 2` for each neighbor.
+  - **CPU 5 on this computer is interrupted** about 190 times per second, against 2-10 for the others, even when nothing else
+    runs. Whatever thread runs there gets slower, and the effect moves with the CPU. Finding out why needs root.
+  - About half of what's left when pinned is random from pass to pass, so moving band boundaries while running could only
+    recover a small part.
+  - Memory touched first by each band's own thread made no difference. The light was off in all of these measurements, so rows
+    with a light source weren't tested.
+  - "Band 5 is last 80% of the time" was mostly an artifact: when bands are this close, a difference of 1% decides who's last.
 
   How it was done: `perf` from `/usr/lib/linux-tools-*/perf`, because the `perf` command is for another kernel, with
   `perf_event_paranoid` at 1. `perf report` puts samples in the innermost inlined function, which is mostly the standard library,
@@ -445,8 +469,9 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
 - Discuss the design before writing code if it isn't obvious, and say so if an idea is bad. Suggestions are welcome, and so is
   changing your mind.
 - Small commits. Write a message for each, but don't commit or stage anything.
-- Dependencies are welcome, except large C or C++ libraries in the program itself. Those can run as separate programs, through
-  pipes.
+- Dependencies are welcome. The exceptions are C or C++ libraries that do heavy work on data, like `zstd` or `zlib`, because
+  C and C++ aren't memory safe, and bugs in that kind of code are where it matters. Those can run as separate programs, through
+  pipes. C libraries that mostly ask the operating system, like `hwloc`, are fine.
 - Plain `if`, `match` and loops. No `then` or `then_some`, no `map` or `and_then` right before a `match` or `if let`, and no long
   chains where a loop is clearer.
 - For SIMD that the compiler can't do by itself: `fearless_simd` first, then intrinsics by hand, and `wide` only as a last
