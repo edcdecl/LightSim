@@ -110,7 +110,30 @@ Steps:
       share an L3 cache, and how big it is. `hwlocality`, a wrapper around `hwloc`, reports all of it and pins threads on every
       operating system. Keep defaults that work without it, and options to override it. `--threads` already exists
 
-## 4. `--edge`
+## 4. Stopping when the picture is full
+
+After the redesign in section 3, not before. Light adds up, so a long run eventually turns the picture white, and there's no
+point in going on after that.
+
+- [ ] `--stop-at-brightness 99` stops once the average brightness of the picture reaches that many percent. It's measured on the
+      drawn picture, after brightness and tint, because that's what people see. It only has to be roughly right, so it can look
+      at a sample of the pixels of every frame, or of every few frames. Average brightness, because that's what "99% bright"
+      makes people expect. A share of fully white pixels would sound like `FFFFFF`, which colors that bend differently or
+      filters can keep from happening for a long time
+- [ ] It's off unless the option is given
+- [ ] It stops like the first Ctrl-C does, so the frames that are drawn are still written, and `--sim-save` still saves. The frame
+      that reached the brightness is the last one, and it's written
+- [ ] Exit code 0, and one line on stderr that says why it stopped, like `stopped at frame 1234: the picture is 99% bright`
+- [ ] It works together with `--frames`: whichever is reached first ends the run
+- [ ] The same command always stops at the same frame. Check every frame or every Nth frame, never every so many seconds, so it
+      doesn't depend on the speed of the computer, the number of threads or the outputs
+- [ ] 0 and more than 100 are errors, like other wrong values
+- [ ] The help text and README say that dark areas can keep the average from ever getting there, for example a black object or
+      a corner that light doesn't reach, and that `--frames` is the safety net
+- [ ] After `--edge bye`, maybe also stopping once the picture stops changing. With edges that reflect, waves never leave, so the
+      picture only stops changing when it's white
+
+## 5. `--edge`
 
 Waves leaked from the left side to the right one and back, shifted by a row, because `accelerate_row()` treated the grid as one
 long line. The C++ version does this too. It was hard to see until lights could be near the sides.
@@ -125,10 +148,11 @@ long line. The C++ version does this too. It was hard to see until lights could 
       don't work yet are errors
 - [ ] `wrap`: light comes back on the opposite edge, in the same row or column. At the sides, that's done by the edge cells from
       section 3. At the top and bottom, the first and last band become neighbors, which only `Schedule` has to decide
-- [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is
+- [ ] `bye`: light leaves and never comes back. Measure how much is still reflected, and how much slower it is. Once it works, the
+      picture can stop changing, so stopping when it stops changing becomes possible. See section 4
 - [ ] Make `bye` the default, with new pictures and checksums
 
-## 5. GPU version
+## 6. GPU version
 
 - [ ] Simulate and draw with `wgpu`, behind the same `advance()` and `render()`
 - [ ] Option to choose between CPU and GPU

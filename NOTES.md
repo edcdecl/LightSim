@@ -399,6 +399,19 @@ On a Ryzen 9 5950X (16 cores, 512 KB L2 each, 2x 32 MB L3), for 16 steps:
   - Memory touched first by each band's own thread made no difference. The light was off in all of these measurements, so rows
     with a light source weren't tested.
   - "Band 5 is last 80% of the time" was mostly an artifact: when bands are this close, a difference of 1% decides who's last.
+- **For waiting long, sleep, don't yield.** `sched_yield()` only lets other threads on the same CPU run, and on Linux's EEVDF it
+  pushes the yielding thread's deadline back every time. After a long wait full of yields, that thread is the one that loses
+  its CPU to other work after the barrier, so it becomes the next late one. A sleeping thread leaves its CPU idle, and an idle
+  CPU pulls in threads that wait elsewhere, like the late one. Yield is fine in short spins. This was reasoned from how the
+  kernel works, not measured. On Windows, time slices are about 30 ms instead of a few, so a preempted thread costs even more,
+  and threads woken from waiting get a short priority boost. Windows has a barrier that spins and then sleeps,
+  `EnterSynchronizationBarrier`.
+- **Not settled yet:**
+  - With 16 steps per pass at 1920x1080, one profile spent 25% of its time outside `advance_band`. That looks like a measuring
+    artifact, but wasn't checked.
+  - With 8 threads on a single CCD, one CCD took 10-14% longer than the other. The cause wasn't found.
+  - The first pass of every call to `advance()` includes rayon waking the threads, 180-260 µs at 1920x1080, which makes the
+    waiting at the first barrier look longer than it is. Traces of waiting should leave out first passes.
 
   How it was done: `perf` from `/usr/lib/linux-tools-*/perf`, because the `perf` command is for another kernel, with
   `perf_event_paranoid` at 1. `perf report` puts samples in the innermost inlined function, which is mostly the standard library,
